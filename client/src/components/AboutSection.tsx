@@ -1,4 +1,4 @@
-import { Feather, HeartHandshake, Moon } from "lucide-react";
+import { Feather, HeartHandshake } from "lucide-react";
 import profileImage from "@assets/perfil.jpg";
 import Reveal from "./Reveal";
 
@@ -12,11 +12,6 @@ const pillars = [
     icon: Feather,
     title: "Leveza",
     text: "Um ritmo sem pressa, para o corpo soltar as tensões e a mente descansar.",
-  },
-  {
-    icon: Moon,
-    title: "Discrição",
-    text: "Um ambiente reservado e silencioso, com ética e presença em cada detalhe.",
   },
 ];
 
@@ -59,8 +54,9 @@ export default function AboutSection() {
               individualizado para cada pessoa.
             </p>
             <p>
-              Com formação complementar em terapia manual e reabilitação, uno técnica, consciência
-              corporal e relaxamento em atendimentos que vão além do alívio: são uma pausa de verdade.
+              Com formação complementar em terapia manual e reabilitação, integro técnica, consciência
+              corporal e relaxamento em atendimentos que vão além do alívio das tensões,
+              proporcionando momentos de cuidado e reconexão com o próprio corpo.
             </p>
           </div>
 
@@ -71,7 +67,7 @@ export default function AboutSection() {
         </Reveal>
       </div>
 
-      <div className="mx-auto mt-24 grid max-w-7xl gap-px overflow-hidden px-5 sm:grid-cols-3 md:px-8">
+      <div className="mx-auto mt-24 grid max-w-7xl gap-px overflow-hidden px-5 sm:grid-cols-2 md:px-8">
         {pillars.map((pillar, index) => (
           <Reveal
             key={pillar.title}
