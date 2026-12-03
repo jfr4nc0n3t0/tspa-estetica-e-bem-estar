@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { addDays, format, parseISO } from "date-fns";
 import { Sheet } from "../components/Sheet";
 import { useConfirm } from "../components/Confirm";
@@ -6,13 +6,16 @@ import { useToast } from "../components/Toast";
 import { Button, Field, Input, Segmented, Select, Textarea, cx } from "../components/ui";
 import { useAppData } from "../lib/appData";
 import { friendlyError } from "../lib/errors";
-import { brl, fmt, toDateInput } from "../lib/format";
+import { X } from "lucide-react";
+import { brl, fmt, nameKey, normalize, phone, phoneKey, toDateInput } from "../lib/format";
 import { run, supabase } from "../lib/supabase";
 import { GIFT_VALID_DAYS, PAYMENT_LABEL, type GiftCard, type GiftCardUsage } from "../lib/types";
 
 type Method = GiftCard["payment_method"];
 const METHODS: Method[] = ["pix", "credito", "debito", "dinheiro"];
 const FREE_VALUE = "Valor livre";
+
+type RecipientOption = { id: string; name: string; whatsapp: string | null };
 
 const expiryFrom = (giftDate: string) => format(addDays(parseISO(giftDate), GIFT_VALID_DAYS), "yyyy-MM-dd");
 
@@ -32,7 +35,13 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId, buyerName, gift
   const toast = useToast();
   const confirm = useConfirm();
   const today = toDateInput(new Date());
-  const [recipient, setRecipient] = useState("");
+  // Para quem é: cliente cadastrada (busca) ou nova (cadastra ao salvar), como na Agenda
+  const [clients, setClients] = useState<RecipientOption[]>([]);
+  const [recipientMode, setRecipientMode] = useState<"existing" | "new">("existing");
+  const [recipientId, setRecipientId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [newName, setNewName] = useState("");
+  const [newWhatsapp, setNewWhatsapp] = useState("");
   const [mode, setMode] = useState<"cuidados" | "valor">("cuidados");
   const [picked, setPicked] = useState<string[]>([]);
   const [description, setDescription] = useState("");
@@ -48,8 +57,16 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId, buyerName, gift
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setRecipientMode("existing");
+    setNewName("");
+    setNewWhatsapp("");
+    run(supabase.from("clients").select("id, name, whatsapp").order("name"))
+      .then((rows) => setClients((rows ?? []) as RecipientOption[]))
+      .catch(() => setClients([]));
     if (gift) {
-      setRecipient(gift.recipient_name ?? "");
+      setRecipientId(gift.recipient_id);
+      // Vale antigo só com o nome digitado: aparece na busca para escolher a cliente
+      setQuery(gift.recipient_id ? "" : gift.recipient_name ?? "");
       const free = gift.description === FREE_VALUE;
       setMode(free ? "valor" : "cuidados");
       setPicked([]);
@@ -61,7 +78,8 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId, buyerName, gift
       setMethod(gift.payment_method);
       setNotes(gift.notes ?? "");
     } else {
-      setRecipient("");
+      setRecipientId(null);
+      setQuery("");
       setMode("cuidados");
       setPicked([]);
       setDescription("");
@@ -74,6 +92,22 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId, buyerName, gift
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, gift?.id]);
+
+  const selected = recipientId ? clients.find((c) => c.id === recipientId) : undefined;
+  const matches = useMemo(() => {
+    const q = normalize(query.trim());
+    if (!q) return [];
+    return clients.filter((c) => c.id !== buyerId && (normalize(c.name).includes(q) || (c.whatsapp ?? "").includes(q))).slice(0, 6);
+  }, [clients, query, buyerId]);
+  /** Nova cliente com o mesmo WhatsApp ou nome de uma já cadastrada */
+  const newMatch = useMemo(() => {
+    if (recipientMode !== "new") return null;
+    const pk = phoneKey(newWhatsapp);
+    const nk = nameKey(newName);
+    const byPhone = pk.length >= 10 ? clients.find((c) => c.whatsapp && phoneKey(c.whatsapp) === pk) : undefined;
+    const byName = nk.length >= 2 ? clients.find((c) => nameKey(c.name) === nk) : undefined;
+    return byPhone ? { client: byPhone, by: "whatsapp" as const } : byName ? { client: byName, by: "nome" as const } : null;
+  }, [recipientMode, clients, newName, newWhatsapp]);
 
   const active = services.filter((s) => s.active);
   const pickedServices = picked.map((id) => services.find((s) => s.id === id)).filter((s) => s !== undefined);
@@ -97,12 +131,18 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId, buyerName, gift
     if (gift && amountNum < committed) return setError(`Esse vale já tem ${brl(committed)} usados ou agendados.`);
     if (!paidAt || paidAt > today) return setError("Data do pagamento inválida.");
     if (!giftDate) return setError("Informe a data do presente.");
-    const name = recipient.trim().replace(/\s+/g, " ");
-    if (name && name.length < 2) return setError("Nome de quem vai receber muito curto.");
+    const typed = (recipientMode === "new" ? newName : query).trim().replace(/\s+/g, " ");
+    if (recipientMode === "new") {
+      if (typed.length < 2) return setError("Digite o nome de quem vai receber.");
+      if (newMatch) return setError(`${newMatch.client.name} já está cadastrada com esse ${newMatch.by === "whatsapp" ? "WhatsApp" : "nome"}. Use a cliente existente.`);
+    } else if (!selected && typed && typed.length < 2) {
+      return setError("Nome de quem vai receber muito curto.");
+    }
 
     const payload = {
       buyer_id: buyerId,
-      recipient_name: name || null,
+      recipient_id: selected?.id ?? null,
+      recipient_name: selected?.name ?? (typed || null),
       description: finalDescription,
       amount: amountNum,
       paid_at: paidAt,
@@ -112,13 +152,24 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId, buyerName, gift
       notes: notes.trim() || null,
     };
     setSaving(true);
+    let createdId: string | null = null;
     try {
+      if (recipientMode === "new") {
+        const created = (await run(
+          supabase.from("clients").insert({ name: typed, whatsapp: newWhatsapp.replace(/\D/g, "") || null }).select("id").single(),
+        )) as { id: string };
+        createdId = created.id;
+        payload.recipient_id = created.id;
+      }
       if (gift) await run(supabase.from("gift_cards").update(payload).eq("id", gift.id));
       else await run(supabase.from("gift_cards").insert(payload));
-      toast(gift ? "Vale atualizado." : "Vale vendido. O valor entrou no Financeiro.");
+      toast(
+        (gift ? "Vale atualizado." : "Vale vendido. O valor entrou no Financeiro.") + (createdId ? ` ${typed.split(" ")[0]} foi cadastrada.` : ""),
+      );
       onSaved();
       onClose();
     } catch (err) {
+      if (createdId) await supabase.from("clients").delete().eq("id", createdId);
       setError(friendlyError(err));
     } finally {
       setSaving(false);
@@ -164,9 +215,82 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId, buyerName, gift
     >
       <p className="mb-4 text-sm text-muted-foreground">Comprado por {buyerName}</p>
       <div className="space-y-4">
-        <Field label="Para quem é" hint="Pode deixar em branco e preencher quando a pessoa agendar.">
-          <Input value={recipient} onChange={(e) => setRecipient(e.target.value)} placeholder="Ex.: Beatriz Lima" />
-        </Field>
+        <div>
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="text-sm font-medium text-foreground/80">Para quem é</span>
+            <button
+              type="button"
+              className="text-sm font-medium text-primary"
+              onClick={() => {
+                if (recipientMode === "existing") {
+                  setRecipientMode("new");
+                  setRecipientId(null);
+                  if (query.trim()) setNewName(query.trim());
+                } else {
+                  setRecipientMode("existing");
+                }
+              }}
+            >
+              {recipientMode === "existing" ? "+ Nova cliente" : "Escolher existente"}
+            </button>
+          </div>
+          {recipientMode === "new" ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Input placeholder="Nome" value={newName} onChange={(e) => setNewName(e.target.value)} />
+              <Input placeholder="WhatsApp com DDD (opcional)" inputMode="tel" value={newWhatsapp} onChange={(e) => setNewWhatsapp(e.target.value)} />
+              {newMatch && (
+                <p className="rounded-xl bg-ochre/10 px-3.5 py-2.5 text-sm sm:col-span-2" role="status">
+                  {newMatch.by === "whatsapp" ? "Esse WhatsApp já é de " : "Já existe uma cliente chamada "}
+                  <strong>{newMatch.client.name}</strong>.{" "}
+                  <button
+                    type="button"
+                    className="font-medium text-primary underline-offset-2 hover:underline"
+                    onClick={() => { setRecipientMode("existing"); setRecipientId(newMatch.client.id); }}
+                  >
+                    Usar esta cliente
+                  </button>
+                </p>
+              )}
+              <p className="text-xs text-muted-foreground sm:col-span-2">Ela é cadastrada em Clientes ao registrar a venda.</p>
+            </div>
+          ) : selected ? (
+            <div className="flex items-center justify-between rounded-xl border border-input bg-card px-3.5 py-2.5">
+              <div>
+                <p className="font-medium">{selected.name}</p>
+                {selected.whatsapp && <p className="text-sm text-muted-foreground">{phone(selected.whatsapp)}</p>}
+              </div>
+              <button type="button" onClick={() => { setRecipientId(null); setQuery(""); }} aria-label="Trocar quem recebe" className="grid h-8 w-8 place-items-center rounded-full hover:bg-muted">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          ) : (
+            <div className="relative">
+              <Input placeholder="Buscar por nome ou WhatsApp" value={query} onChange={(e) => setQuery(e.target.value)} autoComplete="off" />
+              {matches.length > 0 && (
+                <ul className="absolute inset-x-0 top-12 z-10 overflow-hidden rounded-xl border border-border bg-card shadow-lg">
+                  {matches.map((c) => (
+                    <li key={c.id}>
+                      <button type="button" className="w-full px-3.5 py-2.5 text-left hover:bg-muted" onClick={() => { setRecipientId(c.id); setQuery(""); }}>
+                        <span className="font-medium">{c.name}</span>
+                        {c.whatsapp && <span className="ml-2 text-sm text-muted-foreground">{phone(c.whatsapp)}</span>}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {query.trim() && matches.length === 0 ? (
+                <p className="mt-1.5 text-sm text-muted-foreground">
+                  Nenhuma cliente encontrada.{" "}
+                  <button type="button" className="font-medium text-primary" onClick={() => { setRecipientMode("new"); setNewName(query.trim()); }}>
+                    Cadastrar “{query.trim()}”
+                  </button>
+                </p>
+              ) : (
+                !query.trim() && <p className="mt-1.5 text-xs text-muted-foreground">Pode deixar em branco e escolher quando a pessoa agendar.</p>
+              )}
+            </div>
+          )}
+        </div>
 
         <div>
           <p className="mb-1.5 text-sm font-medium text-foreground/80">O presente</p>
@@ -216,21 +340,25 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId, buyerName, gift
         )}
 
         <div className="grid grid-cols-2 gap-3">
-          <Field label="Valor do vale (R$)" hint="É o saldo que a pessoa vai usar.">
+          <Field label="Valor do vale (R$)">
             <Input inputMode="decimal" value={amount} onChange={(e) => { setAmount(e.target.value); setAmountTouched(true); }} />
-          </Field>
-          <Field label="Data do presente" hint={expiresAt ? `Vale até ${fmt(`${expiresAt}T00:00:00`, "dd/MM/yyyy")}` : undefined}>
-            <Input type="date" value={giftDate} onChange={(e) => setGiftDate(e.target.value)} />
-          </Field>
-          <Field label="Pago em">
-            <Input type="date" value={paidAt} max={today} onChange={(e) => setPaidAt(e.target.value)} />
           </Field>
           <Field label="Forma de pagamento">
             <Select value={method} onChange={(e) => setMethod(e.target.value as Method)}>
               {METHODS.map((m) => <option key={m} value={m}>{PAYMENT_LABEL[m]}</option>)}
             </Select>
           </Field>
+          <Field label="Data do presente">
+            <Input type="date" value={giftDate} onChange={(e) => setGiftDate(e.target.value)} />
+          </Field>
+          <Field label="Pago em">
+            <Input type="date" value={paidAt} max={today} onChange={(e) => setPaidAt(e.target.value)} />
+          </Field>
         </div>
+        <p className="-mt-2 text-xs text-muted-foreground">
+          O valor é o saldo que a pessoa vai usar.
+          {expiresAt && <> Vale até <strong className="font-medium text-foreground">{fmt(`${expiresAt}T00:00:00`, "dd/MM/yyyy")}</strong>.</>}
+        </p>
 
         <Field label="Observações">
           <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Ex.: aniversário da mãe" />
