@@ -165,6 +165,7 @@ export type GiftCard = {
   code: string; // "TSPA-4821"
   buyer_id: string;
   recipient_name: string | null; // pode ficar em branco até a pessoa presenteada aparecer
+  recipient_id: string | null; // cliente que recebeu: ligado sozinho no primeiro uso do vale
   description: string; // "Head Spa Imersão + Massagem Relaxante" ou "Valor livre"
   amount: number;
   paid_at: string;

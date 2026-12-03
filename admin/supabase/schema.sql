@@ -424,6 +424,9 @@ create table if not exists public.gift_cards (
 );
 alter table public.gift_cards alter column code set default public.new_gift_code();
 create index if not exists gift_cards_buyer_idx on public.gift_cards (buyer_id);
+-- Quem recebeu (cliente cadastrada): ligado sozinho no primeiro uso do vale
+alter table public.gift_cards add column if not exists recipient_id uuid references public.clients (id) on delete set null;
+create index if not exists gift_cards_recipient_idx on public.gift_cards (recipient_id);
 
 -- Atendimento pago (todo ou em parte) com um vale
 alter table public.appointments add column if not exists gift_card_id uuid references public.gift_cards (id) on delete set null;
@@ -549,6 +552,11 @@ begin
     raise exception 'O vale % só tem R$ % de saldo.', g.code, replace(to_char(g.amount - taken, 'FM999990.00'), '.', ',')
       using errcode = 'P0001';
   end if;
+  -- Primeiro uso por outra pessoa: o vale passa a aparecer também na ficha dela
+  update public.gift_cards
+  set recipient_id = new.client_id,
+      recipient_name = coalesce(recipient_name, (select name from public.clients where id = new.client_id))
+  where id = new.gift_card_id and recipient_id is null and buyer_id <> new.client_id;
   return new;
 end;
 $$;

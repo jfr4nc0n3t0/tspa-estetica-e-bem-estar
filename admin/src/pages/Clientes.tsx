@@ -184,6 +184,30 @@ export default function Clientes() {
     setSort("nome");
   }
 
+  // Busca também vales-presente, pelo código (TSPA-4821 ou só 4821) ou pelo nome de quem recebeu
+  const [giftHits, setGiftHits] = useState<GiftCardUsage[]>([]);
+  useEffect(() => {
+    const term = debounced.replace(/[,()*%\\]/g, " ").replace(/\s+/g, " ").trim();
+    if (term.length < 3) {
+      setGiftHits([]);
+      return;
+    }
+    let cancelled = false;
+    run(
+      supabase
+        .from("gift_card_usage")
+        .select("*")
+        .or(`code.ilike.*${term}*,recipient_name.ilike.*${term.split(" ").join("*")}*`)
+        .order("expires_at", { ascending: false })
+        .limit(5),
+    )
+      .then((r) => !cancelled && setGiftHits((r ?? []) as GiftCardUsage[]))
+      .catch(() => !cancelled && setGiftHits([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [debounced]);
+
   const ov = overview.data;
   // Aniversário hoje: fica no topo da página 1 (sem busca e sem filtro)
   const pinned = filter === "todas" && !debounced && page === 1 ? (birthdays.data ?? []).filter((c) => birthdayToday(c.birthday)) : [];
@@ -252,7 +276,7 @@ export default function Clientes() {
       <div ref={listTop} className="flex scroll-mt-4 gap-2">
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input type="search" placeholder="Buscar por nome ou WhatsApp" value={search} onChange={(e) => setSearch(e.target.value)} className="pl-10" aria-label="Buscar cliente" />
+          <Input type="search" placeholder="Buscar por nome, WhatsApp ou vale" value={search} onChange={(e) => setSearch(e.target.value)} className="pl-10" aria-label="Buscar cliente" />
         </div>
         <Popover
           className="w-64"
@@ -309,12 +333,21 @@ export default function Clientes() {
       )}
       {FILTER_HINT[filter] && <p className="mt-1 text-sm text-muted-foreground">{FILTER_HINT[filter]}</p>}
 
+      {giftHits.length > 0 && (
+        <div className="mt-4 space-y-2">
+          <p className="text-xs font-medium uppercase tracking-[0.18em] text-muted-foreground">Vales-presente</p>
+          {giftHits.map((g) => (
+            <GiftHit key={g.id} gift={g} onOpen={() => openById(g.recipient_id ?? g.buyer_id)} />
+          ))}
+        </div>
+      )}
+
       <div className="mt-4">
         {error ? (
           <ErrorBox message={error} onRetry={reloadAll} />
         ) : loading && !rows ? (
           <Spinner />
-        ) : !visibleRows || visibleRows.length === 0 ? (
+        ) : (!visibleRows || visibleRows.length === 0) && giftHits.length > 0 ? null : !visibleRows || visibleRows.length === 0 ? (
           <Empty title={search ? "Ninguém encontrado" : filter !== "todas" ? "Ninguém neste filtro" : "Nenhuma cliente ainda"}>
             {search
               ? "Confira a grafia ou busque pelo WhatsApp."
@@ -498,7 +531,13 @@ function ClientSheet({
   }
 
   function loadGifts(clientId: string) {
-    return run(supabase.from("gift_card_usage").select("*").eq("buyer_id", clientId).order("created_at", { ascending: false }))
+    return run(
+      supabase
+        .from("gift_card_usage")
+        .select("*")
+        .or(`buyer_id.eq.${clientId},recipient_id.eq.${clientId}`)
+        .order("created_at", { ascending: false }),
+    )
       .then((rows) => setGifts(rows as GiftCardUsage[]));
   }
 
@@ -732,16 +771,25 @@ function ClientSheet({
             <Plus className="h-4 w-4" /> Vender pacote
           </Button>
 
+          {(gifts ?? []).some((g) => g.recipient_id === client.id) && (
+            <>
+              <p className="!mt-7 text-sm font-medium">Vales que recebeu</p>
+              {gifts!
+                .filter((g) => g.recipient_id === client.id)
+                .map((g) => <GiftCardItem key={g.id} gift={g} buyer={null} onOpen={() => setEditingGift(g)} />)}
+            </>
+          )}
+
           <p className="!mt-7 text-sm font-medium">Vales-presente comprados</p>
           {gifts === null ? (
             <Spinner />
-          ) : gifts.length === 0 ? (
+          ) : !gifts.some((g) => g.buyer_id === client.id) ? (
             <div className="flex flex-col items-center py-6 text-center">
               <span className="grid h-11 w-11 place-items-center rounded-full bg-muted text-muted-foreground"><Gift className="h-5 w-5" /></span>
               <p className="mt-2 text-sm text-muted-foreground">Nenhum vale-presente ainda.</p>
             </div>
           ) : (
-            gifts.map((g) => <GiftCardItem key={g.id} gift={g} buyer={client} onOpen={() => setEditingGift(g)} />)
+            gifts.filter((g) => g.buyer_id === client.id).map((g) => <GiftCardItem key={g.id} gift={g} buyer={client} onOpen={() => setEditingGift(g)} />)
           )}
           <Button size="sm" onClick={() => setEditingGift("new")} className="mt-1">
             <Plus className="h-4 w-4" /> Vender vale-presente
@@ -798,8 +846,8 @@ function ClientSheet({
             loadGifts(client.id).catch((err) => setError(friendlyError(err)));
             onSaved();
           }}
-          buyerId={client.id}
-          buyerName={client.name}
+          buyerId={editingGift && editingGift !== "new" ? editingGift.buyer_id : client.id}
+          buyerName={editingGift && editingGift !== "new" ? editingGift.buyer_name : client.name}
           gift={editingGift === "new" ? null : editingGift}
         />
       )}
@@ -897,7 +945,7 @@ function ReviewRow({ whatsapp, name, asked, done, onAsked, onDone }: {
 }
 
 /** Vale-presente na ficha de quem comprou: saldo, para quem e cartão para enviar */
-function GiftCardItem({ gift: g, buyer, onOpen }: { gift: GiftCardUsage; buyer: ClientRow; onOpen: () => void }) {
+function GiftCardItem({ gift: g, buyer, onOpen }: { gift: GiftCardUsage; buyer: ClientRow | null; onOpen: () => void }) {
   const day = (d: string) => fmt(`${d}T00:00:00`, "dd/MM/yy");
   const open = g.state === "ativo";
   return (
@@ -913,7 +961,7 @@ function GiftCardItem({ gift: g, buyer, onOpen }: { gift: GiftCardUsage; buyer: 
         </span>
         <span className="mt-1 block font-serif text-xl leading-tight">{g.description}</span>
         <span className={cx("mt-0.5 block text-sm", open ? "text-white/75" : "text-muted-foreground")}>
-          {g.recipient_name ? `Para ${g.recipient_name}` : "Para quem: ainda não informado"}
+          {!buyer ? `Presente de ${g.buyer_name}` : g.recipient_name ? `Para ${g.recipient_name}` : "Para quem: ainda não informado"}
         </span>
         <span className={cx("mt-2.5 flex items-baseline justify-between gap-2 text-xs", open ? "text-[#C9C1B4]" : "text-muted-foreground")}>
           <span>Vale até {day(g.expires_at)}</span>
@@ -926,7 +974,7 @@ function GiftCardItem({ gift: g, buyer, onOpen }: { gift: GiftCardUsage; buyer: 
           {Number(g.reserved) > 0 && ` · ${brl(g.reserved)} em horário marcado`}
         </span>
       </button>
-      {open && buyer.whatsapp && (
+      {open && buyer?.whatsapp && (
         <a
           href={waLink(buyer.whatsapp, giftCardMessage(buyer.name, g))}
           target="_blank"
@@ -937,5 +985,35 @@ function GiftCardItem({ gift: g, buyer, onOpen }: { gift: GiftCardUsage; buyer: 
         </a>
       )}
     </div>
+  );
+}
+
+/** Vale encontrado na busca: saldo na hora; tocar abre a ficha de quem recebeu (ou de quem comprou) */
+function GiftHit({ gift: g, onOpen }: { gift: GiftCardUsage; onOpen: () => void }) {
+  const open = g.state === "ativo";
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="flex w-full items-center gap-3 rounded-2xl border border-border/80 bg-card px-4 py-3 text-left transition-colors hover:bg-muted/50"
+    >
+      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-primary/10 text-primary"><Gift className="h-4 w-4" /></span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium">
+          {g.recipient_name ?? "Sem nome"} · {g.description}
+        </span>
+        <span className="block text-xs text-muted-foreground">
+          <span className="font-mono">{g.code}</span> · presente de {g.buyer_name.split(" ")[0]} · vale até {fmt(`${g.expires_at}T00:00:00`, "dd/MM/yy")}
+        </span>
+      </span>
+      <span className="shrink-0 text-right">
+        <span className="block text-sm font-semibold tabular-nums">{brl(g.balance)}</span>
+        {open ? (
+          <span className="block text-[0.7rem] text-muted-foreground">de saldo</span>
+        ) : (
+          <Badge className={g.state === "vencido" ? "bg-ochre/15 text-ochre" : "bg-muted text-muted-foreground"}>{GIFT_STATE_LABEL[g.state]}</Badge>
+        )}
+      </span>
+    </button>
   );
 }

@@ -278,6 +278,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     const who = nameKey(clientMode === "existing" ? selectedClient?.name ?? "" : newName);
     const first = who.split(" ")[0];
     const score = (g: GiftCardUsage) => {
+      if (clientMode === "existing" && g.recipient_id && g.recipient_id === clientId) return 0;
       const r = nameKey(g.recipient_name ?? "");
       return r && (r === who || (first && r.split(" ")[0] === first)) ? 0 : r ? 2 : 1;
     };
@@ -285,7 +286,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
       .filter((g) => g.id === appointment?.gift_card_id || (giftRoom(g) > 0 && g.expires_at >= date))
       .sort((a, b) => score(a) - score(b) || a.expires_at.localeCompare(b.expires_at));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [giftCards, clientMode, selectedClient?.name, newName, date, appointment?.gift_card_id]);
+  }, [giftCards, clientMode, clientId, selectedClient?.name, newName, date, appointment?.gift_card_id]);
 
   function chooseGift(g: GiftCardUsage) {
     setGiftId(g.id);
