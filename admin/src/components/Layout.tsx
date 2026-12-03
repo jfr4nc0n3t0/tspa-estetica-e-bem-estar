@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Link, useLocation } from "wouter";
 import { CalendarDays, Ellipsis, Sprout, Users, Wallet } from "lucide-react";
 import { useAppData } from "../lib/appData";
+import { PullToRefresh } from "./PullToRefresh";
 import { cx } from "./ui";
 
 const NAV = [
@@ -54,7 +55,9 @@ export function Layout({ children }: { children: ReactNode }) {
         <p className="mt-auto px-2 font-serif text-lg italic text-muted-foreground">Desacelere. Respire.</p>
       </aside>
 
-      <main className="mx-auto w-full max-w-5xl flex-1 px-4 pb-28 pt-5 md:px-8 md:pb-12 md:pt-8">{children}</main>
+      <main className="mx-auto w-full max-w-5xl flex-1 px-4 pb-28 pt-5 md:px-8 md:pb-12 md:pt-8">
+        <PullToRefresh>{children}</PullToRefresh>
+      </main>
 
       {/* Celular: barra inferior */}
       <nav

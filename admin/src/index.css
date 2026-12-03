@@ -70,6 +70,8 @@
   }
   html {
     -webkit-tap-highlight-color: transparent;
+    /* O "puxar para atualizar" é o do painel (PullToRefresh), não o do navegador */
+    overscroll-behavior-y: none;
   }
   body {
     @apply bg-background font-sans text-foreground antialiased;
@@ -88,9 +90,13 @@
     min-width: 0;
     display: block;
   }
+  input[type="date"],
+  input[type="time"] {
+    text-align: center;
+  }
   input[type="date"]::-webkit-date-and-time-value,
   input[type="time"]::-webkit-date-and-time-value {
-    text-align: left;
+    text-align: center;
     margin: 0;
   }
 }
