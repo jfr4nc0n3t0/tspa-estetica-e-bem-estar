@@ -1,4 +1,4 @@
-import { firstName, fmt } from "./format";
+import { brl, firstName, fmt } from "./format";
 import { message } from "./messages";
 
 /** Link wa.me. Aceita números com ou sem 55, com ou sem máscara. */
@@ -56,4 +56,28 @@ export function packageExpiringMessage(name: string, serviceName: string, sessio
     sessoes: sessions === 1 ? "1 sessão" : `${sessions} sessões`,
     data: `${expiresAt.slice(8, 10)}/${expiresAt.slice(5, 7)}`,
   });
+}
+
+/** Depois do atendimento: pedir avaliação no Google */
+export function reviewMessage(name: string) {
+  return message("agenda_avaliacao_google", { nome: firstName(name) });
+}
+
+const dayMonth = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+
+/** Cartão do vale-presente, para quem comprou repassar */
+export function giftCardMessage(buyerName: string, g: { description: string; recipient_name: string | null; amount: number; code: string; expires_at: string }) {
+  return message("vale_presente_cartao", {
+    nome: firstName(buyerName),
+    presente: g.description,
+    para: g.recipient_name,
+    valor: brl(g.amount),
+    codigo: g.code,
+    validade: dayMonth(g.expires_at),
+  });
+}
+
+/** Vale com saldo perto de vencer (Análises): lembra quem comprou */
+export function giftExpiringMessage(buyerName: string, recipient: string | null, balance: number, expiresAt: string) {
+  return message("vale_presente_vencendo", { nome: firstName(buyerName), para: recipient, saldo: brl(balance), validade: dayMonth(expiresAt) });
 }

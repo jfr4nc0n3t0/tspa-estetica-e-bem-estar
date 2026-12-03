@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { subDays } from "date-fns";
-import { AlertTriangle, Cake, CalendarPlus, Check, Gift, MessageCircle, Package, Plus, Search, SlidersHorizontal } from "lucide-react";
+import { AlertTriangle, Cake, CalendarPlus, Check, Gift, MessageCircle, Package, Plus, Search, SlidersHorizontal, Star } from "lucide-react";
 import { useLocation } from "wouter";
 import { DataList, type DataColumn } from "../components/DataList";
 import { Pagination } from "../components/Pagination";
@@ -11,11 +11,12 @@ import { useToast } from "../components/Toast";
 import { Badge, Button, Empty, ErrorBox, Field, Input, PageHeader, Segmented, Select, Spinner, Switch, Textarea, cx } from "../components/ui";
 import { useClientDuplicate } from "../lib/clientDuplicate";
 import { friendlyError } from "../lib/errors";
-import { brl, brlRound, fmt, nameKey, normalize, phone, phoneKey, plural } from "../lib/format";
+import { brl, brlRound, fmt, nameKey, normalize, phone, phoneKey, plural, toDateInput } from "../lib/format";
 import { useLoad } from "../lib/hooks";
 import { run, supabase } from "../lib/supabase";
-import { PACKAGE_STATE_LABEL, PAYMENT_LABEL, PRESSURE_LABEL, STATUS_LABEL, type Appointment, type ClientOverview, type ClientRow, type PackageUsage, type Pressure } from "../lib/types";
-import { birthdayMessage, birthdayMonthMessage, clientMessage, waLink } from "../lib/whatsapp";
+import { GIFT_STATE_LABEL, PACKAGE_STATE_LABEL, PAYMENT_LABEL, PRESSURE_LABEL, STATUS_LABEL, type Appointment, type ClientOverview, type ClientRow, type GiftCardUsage, type PackageUsage, type Pressure } from "../lib/types";
+import { birthdayMessage, birthdayMonthMessage, clientMessage, giftCardMessage, reviewMessage, waLink } from "../lib/whatsapp";
+import { GiftCardSheet } from "./GiftCardSheet";
 import { PackageSheet } from "./PackageSheet";
 
 /** Regras dos filtros (as mesmas da view client_overview no banco) */
@@ -452,6 +453,9 @@ function ClientSheet({
   const [history, setHistory] = useState<Appointment[] | null>(null);
   const [packages, setPackages] = useState<PackageUsage[] | null>(null);
   const [editingPackage, setEditingPackage] = useState<PackageUsage | "new" | null>(null);
+  const [gifts, setGifts] = useState<GiftCardUsage[] | null>(null);
+  const [editingGift, setEditingGift] = useState<GiftCardUsage | "new" | null>(null);
+  const [review, setReview] = useState<{ asked: string | null; done: string | null }>({ asked: null, done: null });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -461,6 +465,8 @@ function ClientSheet({
     setError(null);
     setHistory(null);
     setPackages(null);
+    setGifts(null);
+    setReview({ asked: client?.review_asked_at ?? null, done: client?.reviewed_at ?? null });
     setForm({
       name: client?.name ?? "",
       whatsapp: client?.whatsapp ?? "",
@@ -477,6 +483,8 @@ function ClientSheet({
         .catch((err) => setError(friendlyError(err)));
       loadPackages(client.id)
         .catch((err) => setError(friendlyError(err)));
+      loadGifts(client.id)
+        .catch((err) => setError(friendlyError(err)));
     }
   }, [open, client]);
 
@@ -487,6 +495,25 @@ function ClientSheet({
   function loadPackages(clientId: string) {
     return run(supabase.from("package_usage").select("*").eq("client_id", clientId).order("created_at", { ascending: false }))
       .then((rows) => setPackages(rows as PackageUsage[]));
+  }
+
+  function loadGifts(clientId: string) {
+    return run(supabase.from("gift_card_usage").select("*").eq("buyer_id", clientId).order("created_at", { ascending: false }))
+      .then((rows) => setGifts(rows as GiftCardUsage[]));
+  }
+
+  /** Avaliação no Google: registra que pedimos (ao abrir o WhatsApp) ou que ela avaliou */
+  async function markReview(field: "review_asked_at" | "reviewed_at", value: string | null) {
+    if (!client) return;
+    const prev = review;
+    setReview((r) => (field === "review_asked_at" ? { ...r, asked: value } : { ...r, done: value }));
+    try {
+      await run(supabase.from("clients").update({ [field]: value }).eq("id", client.id));
+      onSaved();
+    } catch (err) {
+      setReview(prev);
+      setError(friendlyError(err));
+    }
   }
 
   const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => setForm((f) => ({ ...f, [key]: value }));
@@ -609,6 +636,16 @@ function ClientSheet({
               <CalendarPlus className="h-4 w-4" /> Agendar
             </Button>
           </div>
+          {(client.visits > 0 || review.asked || review.done) && (
+            <ReviewRow
+              whatsapp={client.whatsapp}
+              name={client.name}
+              asked={review.asked}
+              done={review.done}
+              onAsked={() => markReview("review_asked_at", toDateInput(new Date()))}
+              onDone={(v) => markReview("reviewed_at", v ? toDateInput(new Date()) : null)}
+            />
+          )}
         </div>
       )}
 
@@ -619,7 +656,7 @@ function ClientSheet({
         options={[
           { value: "dados", label: "Dados" },
           { value: "anamnese", label: "Anamnese" },
-          ...(client ? [{ value: "pacotes" as const, label: "Pacotes" }, { value: "historico" as const, label: "Histórico" }] : []),
+          ...(client ? [{ value: "pacotes" as const, label: "Compras" }, { value: "historico" as const, label: "Histórico" }] : []),
         ]}
       />
 
@@ -680,6 +717,7 @@ function ClientSheet({
 
       {tab === "pacotes" && client && (
         <div className="space-y-2.5">
+          <p className="text-sm font-medium">Pacotes</p>
           {packages === null ? (
             <Spinner />
           ) : packages.length === 0 ? (
@@ -692,6 +730,21 @@ function ClientSheet({
           )}
           <Button size="sm" onClick={() => setEditingPackage("new")} className="mt-1">
             <Plus className="h-4 w-4" /> Vender pacote
+          </Button>
+
+          <p className="!mt-7 text-sm font-medium">Vales-presente comprados</p>
+          {gifts === null ? (
+            <Spinner />
+          ) : gifts.length === 0 ? (
+            <div className="flex flex-col items-center py-6 text-center">
+              <span className="grid h-11 w-11 place-items-center rounded-full bg-muted text-muted-foreground"><Gift className="h-5 w-5" /></span>
+              <p className="mt-2 text-sm text-muted-foreground">Nenhum vale-presente ainda.</p>
+            </div>
+          ) : (
+            gifts.map((g) => <GiftCardItem key={g.id} gift={g} buyer={client} onOpen={() => setEditingGift(g)} />)
+          )}
+          <Button size="sm" onClick={() => setEditingGift("new")} className="mt-1">
+            <Plus className="h-4 w-4" /> Vender vale-presente
           </Button>
         </div>
       )}
@@ -737,6 +790,19 @@ function ClientSheet({
           pkg={editingPackage === "new" ? null : editingPackage}
         />
       )}
+      {client && (
+        <GiftCardSheet
+          open={editingGift !== null}
+          onClose={() => setEditingGift(null)}
+          onSaved={() => {
+            loadGifts(client.id).catch((err) => setError(friendlyError(err)));
+            onSaved();
+          }}
+          buyerId={client.id}
+          buyerName={client.name}
+          gift={editingGift === "new" ? null : editingGift}
+        />
+      )}
     </>
   );
 }
@@ -776,5 +842,100 @@ function PackageCard({ pkg: p, onOpen }: { pkg: PackageUsage; onOpen: () => void
         {p.expires_at ? ` · vale até ${fmt(`${p.expires_at}T00:00:00`, "dd/MM/yy")}` : " · sem validade"}
       </span>
     </button>
+  );
+}
+
+/** Avaliação no Google na ficha: pedir pelo WhatsApp e marcar à mão quando ela avaliou (o Google não avisa o painel) */
+function ReviewRow({ whatsapp, name, asked, done, onAsked, onDone }: {
+  whatsapp: string | null;
+  name: string;
+  asked: string | null;
+  done: string | null;
+  onAsked: () => void;
+  onDone: (done: boolean) => void;
+}) {
+  const day = (d: string) => fmt(`${d}T00:00:00`, "dd/MM");
+  return (
+    <div className="mt-3 rounded-2xl border border-border/80 px-4 py-3">
+      <div className="flex items-center gap-2">
+        <Star className={cx("h-4 w-4 shrink-0", done ? "fill-primary text-primary" : "text-muted-foreground")} aria-hidden="true" />
+        <p className="min-w-0 flex-1 text-sm">
+          <span className="font-medium">Avaliação no Google</span>
+          <span className="block text-xs text-muted-foreground">
+            {done ? `Avaliou em ${day(done)}` : asked ? `Pedimos em ${day(asked)} · aguardando` : "Ainda não pedimos"}
+          </span>
+        </p>
+        {done ? (
+          <button type="button" onClick={() => onDone(false)} className="text-xs text-muted-foreground underline-offset-2 hover:underline">
+            Desfazer
+          </button>
+        ) : (
+          <div className="flex shrink-0 gap-1.5">
+            {whatsapp && !asked && (
+              <a
+                href={waLink(whatsapp, reviewMessage(name))}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={onAsked}
+                className="inline-flex h-8 items-center gap-1.5 rounded-full bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+              >
+                Pedir
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => onDone(true)}
+              className="inline-flex h-8 items-center gap-1 rounded-full border border-primary/50 px-3 text-xs font-medium text-primary hover:bg-primary/10"
+            >
+              <Check className="h-3.5 w-3.5" /> Avaliou
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Vale-presente na ficha de quem comprou: saldo, para quem e cartão para enviar */
+function GiftCardItem({ gift: g, buyer, onOpen }: { gift: GiftCardUsage; buyer: ClientRow; onOpen: () => void }) {
+  const day = (d: string) => fmt(`${d}T00:00:00`, "dd/MM/yy");
+  const open = g.state === "ativo";
+  return (
+    <div className={cx("overflow-hidden rounded-2xl border", open ? "border-forest bg-forest text-white" : "border-border/80 opacity-80")}>
+      <button type="button" onClick={onOpen} className="block w-full px-4 pb-2 pt-3 text-left">
+        <span className="flex items-center justify-between gap-2">
+          <span className={cx("text-[0.68rem] font-medium uppercase tracking-[0.18em]", open ? "text-[#C9C1B4]" : "text-muted-foreground")}>
+            Vale-presente · <span className="font-mono tracking-wider">{g.code}</span>
+          </span>
+          {!open && (
+            <Badge className={g.state === "vencido" ? "bg-ochre/15 text-ochre" : "bg-muted text-muted-foreground"}>{GIFT_STATE_LABEL[g.state]}</Badge>
+          )}
+        </span>
+        <span className="mt-1 block font-serif text-xl leading-tight">{g.description}</span>
+        <span className={cx("mt-0.5 block text-sm", open ? "text-white/75" : "text-muted-foreground")}>
+          {g.recipient_name ? `Para ${g.recipient_name}` : "Para quem: ainda não informado"}
+        </span>
+        <span className={cx("mt-2.5 flex items-baseline justify-between gap-2 text-xs", open ? "text-[#C9C1B4]" : "text-muted-foreground")}>
+          <span>Vale até {day(g.expires_at)}</span>
+          <span>
+            Saldo <strong className={cx("text-sm font-semibold", open && "text-white")}>{brl(g.balance)}</strong> de {brl(g.amount)}
+          </span>
+        </span>
+        <span className={cx("mt-1 block text-[0.7rem]", open ? "text-white/60" : "text-muted-foreground")}>
+          Pago em {day(g.paid_at)} ({PAYMENT_LABEL[g.payment_method]})
+          {Number(g.reserved) > 0 && ` · ${brl(g.reserved)} em horário marcado`}
+        </span>
+      </button>
+      {open && buyer.whatsapp && (
+        <a
+          href={waLink(buyer.whatsapp, giftCardMessage(buyer.name, g))}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="flex h-10 items-center justify-center gap-2 border-t border-white/15 text-sm font-medium text-[#C9C1B4] hover:bg-white/5"
+        >
+          <MessageCircle className="h-4 w-4" /> Enviar cartão para {buyer.name.split(" ")[0]}
+        </a>
+      )}
+    </div>
   );
 }

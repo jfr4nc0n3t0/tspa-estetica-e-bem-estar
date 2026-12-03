@@ -1,5 +1,7 @@
 export type Status = "agendado" | "confirmado" | "concluido" | "faltou" | "cancelado";
 export type PaymentMethod = "pix" | "credito" | "debito" | "dinheiro" | "pacote";
+/** Forma de pagamento de um atendimento: as do caixa + "vale" (pago todo com vale-presente, sem entrada nova) */
+export type AppointmentPayment = PaymentMethod | "vale";
 export type LeadStage = "novo" | "em_contato" | "agendou" | "perdido";
 export type LeadSource = "instagram" | "whatsapp" | "indicacao" | "google" | "site" | "outro";
 export type Pressure = "leve" | "media" | "firme";
@@ -42,6 +44,9 @@ export type Client = {
   notes: string | null;
   is_sample: boolean;
   created_at: string;
+  /** Avaliação no Google: quando pedimos e quando ela avaliou (marcado à mão) */
+  review_asked_at: string | null;
+  reviewed_at: string | null;
 };
 
 export type ClientStats = {
@@ -97,10 +102,12 @@ export type Appointment = {
   professional_id: string | null;
   price: number;
   status: Status;
-  payment_method: PaymentMethod | null;
+  payment_method: AppointmentPayment | null;
   paid: boolean;
   paid_at: string | null; // "2026-11-27": dia em que o pagamento foi feito
   package_id: string | null; // sessão de um pacote (já pago na venda)
+  gift_card_id: string | null; // pago (todo ou em parte) com um vale-presente
+  gift_amount: number; // quanto do valor saiu do vale
   notes: string | null;
   is_sample: boolean;
   clients?: { name: string; whatsapp: string | null } | null;
@@ -152,6 +159,41 @@ export const PACKAGE_STATE_LABEL: Record<PackageUsage["state"], string> = {
   vencido: "Vencido",
 };
 
+/** Vale-presente: um saldo em reais, comprado por uma cliente para dar a alguém */
+export type GiftCard = {
+  id: string;
+  code: string; // "TSPA-4821"
+  buyer_id: string;
+  recipient_name: string | null; // pode ficar em branco até a pessoa presenteada aparecer
+  description: string; // "Head Spa Imersão + Massagem Relaxante" ou "Valor livre"
+  amount: number;
+  paid_at: string;
+  payment_method: Exclude<PaymentMethod, "pacote">;
+  gift_date: string;
+  expires_at: string;
+  notes: string | null;
+  is_sample: boolean;
+  created_at: string;
+};
+
+/** Vale com o saldo (view gift_card_usage) */
+export type GiftCardUsage = GiftCard & {
+  buyer_name: string;
+  used: number; // concluídos + faltas
+  reserved: number; // agendados/confirmados
+  balance: number;
+  state: "ativo" | "usado" | "vencido";
+};
+
+export const GIFT_STATE_LABEL: Record<GiftCardUsage["state"], string> = {
+  ativo: "Em aberto",
+  usado: "Usado",
+  vencido: "Vencido",
+};
+
+/** Validade do vale: 30 dias a partir da data do presente */
+export const GIFT_VALID_DAYS = 30;
+
 /** Despesa fixa: modelo que o banco lança sozinho todo mês. */
 export type RecurringExpense = {
   id: string;
@@ -200,6 +242,11 @@ export const PAYMENT_LABEL: Record<PaymentMethod, string> = {
   pacote: "Pacote",
 };
 
+/** Quanto do atendimento ainda é pago fora do vale-presente (o que entra no caixa) */
+export const amountDue = (a: Pick<Appointment, "price" | "gift_amount">) => Math.max(0, Number(a.price) - Number(a.gift_amount ?? 0));
+
+export const APPOINTMENT_PAYMENT_LABEL: Record<AppointmentPayment, string> = { ...PAYMENT_LABEL, vale: "Vale-presente" };
+
 export const STAGE_LABEL: Record<LeadStage, string> = {
   novo: "Novos",
   em_contato: "Em contato",
@@ -233,7 +280,7 @@ export const EXPENSE_CATEGORIES = [
   "Outros",
 ] as const;
 
-export const INCOME_CATEGORIES = ["Atendimentos", "Pacotes", "Produtos", "Outros"] as const;
+export const INCOME_CATEGORIES = ["Atendimentos", "Pacotes", "Vale-presente", "Produtos", "Outros"] as const;
 
 /** Status que ocupam o horário (cancelado e faltou liberam). */
 export const ACTIVE_STATUSES: Status[] = ["agendado", "confirmado", "concluido"];

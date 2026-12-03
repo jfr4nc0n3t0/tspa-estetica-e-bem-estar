@@ -1,4 +1,4 @@
-import { addMonths, addYears, format, getDay, isBefore, parseISO, startOfMonth, startOfYear } from "date-fns";
+import { addDays, addMonths, addYears, format, getDay, isBefore, parseISO, startOfMonth, startOfYear } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { run, supabase } from "./supabase";
 import type { LeadSource, Service, Status } from "./types";
@@ -101,8 +101,10 @@ type TxRow = {
   amount: number;
   appointment_id: string | null;
   package_id: string | null;
+  gift_card_id: string | null;
   appointments: { client_id: string; service_ids: string[] | null; service_name: string } | null;
   client_packages: { client_id: string; service_name: string } | null;
+  gift_cards: { buyer_id: string } | null;
 };
 
 type ClientRow = {
@@ -114,6 +116,9 @@ type ClientRow = {
   days_since_last: number | null;
   next_visit: string | null;
   total_spent: number;
+  visits: number;
+  review_asked_at: string | null;
+  reviewed_at: string | null;
 };
 
 type LeadRow = { source: LeadSource; stage: string; client_id: string | null };
@@ -126,6 +131,20 @@ type PackageRow = {
   expires_at: string | null;
   available: number;
   state: "ativo" | "concluido" | "vencido";
+};
+
+type GiftRow = {
+  id: string;
+  code: string;
+  buyer_id: string;
+  recipient_name: string | null;
+  description: string;
+  amount: number;
+  used: number;
+  balance: number;
+  paid_at: string;
+  expires_at: string;
+  state: "ativo" | "usado" | "vencido";
 };
 
 export type Ranked = { key: string; label: string; detail?: string; count: number; amount: number };
@@ -144,12 +163,18 @@ export type Analytics = {
   heat: number[][];
   leads: { source: LeadSource; total: number; converted: number }[];
   packagesSold: number;
+  giftsSold: { count: number; amount: number };
 };
 
 export type Opportunities = {
   lapsed: (ClientRow & { days: number })[];
   sessionsToUse: number;
   expiring: (PackageRow & { client: ClientRow | undefined })[];
+  /** Vales-presente: vendidos e ainda com saldo (o dinheiro já entrou) */
+  giftsOpen: { count: number; balance: number };
+  giftsExpiring: (GiftRow & { buyer: ClientRow | undefined })[];
+  /** Avaliação no Google */
+  reviews: { done: number; waiting: number; toAsk: ClientRow[] };
 };
 
 export type Kpis = Pick<Analytics, "concluded" | "revenue" | "ticket" | "newClients" | "noShowRate">;
@@ -179,7 +204,7 @@ async function fetchPeriod(p: Period) {
     run<TxRow[]>(
       supabase
         .from("transactions")
-        .select("amount, appointment_id, package_id, appointments(client_id, service_ids, service_name), client_packages(client_id, service_name)")
+        .select("amount, appointment_id, package_id, gift_card_id, appointments(client_id, service_ids, service_name), client_packages(client_id, service_name), gift_cards(buyer_id)")
         .eq("kind", "entrada")
         .gte("date", day(p.start))
         .lt("date", day(p.end))
@@ -206,17 +231,23 @@ function kpisOf(p: Period, appts: ApptRow[], txs: TxRow[], clients: ClientRow[])
 export async function loadAnalytics(p: Period, services: Service[]) {
   const catalog = new Map(services.map((s) => [s.id, s]));
   const prev = previousPeriod(p);
-  const [current, before, clientsRaw, leadsRaw, packagesRaw] = await Promise.all([
+  const [current, before, clientsRaw, leadsRaw, packagesRaw, giftsRaw] = await Promise.all([
     fetchPeriod(p),
     prev ? fetchPeriod(prev) : Promise.resolve(null),
     run<ClientRow[]>(
-      supabase.from("client_list").select("id, name, whatsapp, first_visit, last_visit, days_since_last, next_visit, total_spent").limit(10000),
+      supabase
+        .from("client_list")
+        .select("id, name, whatsapp, first_visit, last_visit, days_since_last, next_visit, total_spent, visits, review_asked_at, reviewed_at")
+        .limit(10000),
     ),
     run<LeadRow[]>(
       supabase.from("leads").select("source, stage, client_id").gte("created_at", p.start.toISOString()).lt("created_at", p.end.toISOString()).limit(10000),
     ),
     run<PackageRow[]>(
       supabase.from("package_usage").select("id, client_id, service_name, paid_at, expires_at, available, state").limit(10000),
+    ),
+    run<GiftRow[]>(
+      supabase.from("gift_card_usage").select("id, code, buyer_id, recipient_name, description, amount, used, balance, paid_at, expires_at, state").limit(10000),
     ),
   ]);
   const breakEven = p.kind === "mes" ? await loadBreakEven() : null;
@@ -235,6 +266,7 @@ export async function loadAnalytics(p: Period, services: Service[]) {
   for (const a of concludedAppts) for (const s of servicesOf(a.service_ids, a.service_name, catalog)) svcEntry(s.name).count += 1;
   for (const t of txs) {
     if (t.client_packages) svcEntry(t.client_packages.service_name || "Pacote").amount += Number(t.amount);
+    else if (t.gift_cards) svcEntry("Vale-presente").amount += Number(t.amount);
     else if (t.appointments)
       for (const s of servicesOf(t.appointments.service_ids, t.appointments.service_name, catalog)) svcEntry(s.name).amount += Number(t.amount) * s.weight;
   }
@@ -252,7 +284,7 @@ export async function loadAnalytics(p: Period, services: Service[]) {
     for (const s of servicesOf(a.service_ids, a.service_name, catalog)) r.services.set(s.name, (r.services.get(s.name) ?? 0) + 1);
   }
   for (const t of txs) {
-    const id = t.client_packages?.client_id ?? t.appointments?.client_id;
+    const id = t.client_packages?.client_id ?? t.gift_cards?.buyer_id ?? t.appointments?.client_id;
     if (id) cliEntry(id).amount += Number(t.amount);
   }
   const withDetail = Array.from(cli.values()).map(({ services: used, ...r }) => {
@@ -288,6 +320,7 @@ export async function loadAnalytics(p: Period, services: Service[]) {
   }
 
   const packages = packagesRaw ?? [];
+  const gifts = giftsRaw ?? [];
   const startDay = day(p.start);
   const endDay = day(p.end);
 
@@ -300,6 +333,9 @@ export async function loadAnalytics(p: Period, services: Service[]) {
     heat,
     leads: Array.from(bySource.values()).sort((a, b) => b.total - a.total),
     packagesSold: packages.filter((x) => x.paid_at >= startDay && x.paid_at < endDay).length,
+    giftsSold: gifts
+      .filter((g) => g.paid_at >= startDay && g.paid_at < endDay)
+      .reduce((acc, g) => ({ count: acc.count + 1, amount: acc.amount + Number(g.amount) }), { count: 0, amount: 0 }),
   };
 
   const previous = prev && before ? kpisOf(prev, before.appts, before.txs, clients) : null;
@@ -307,6 +343,10 @@ export async function loadAnalytics(p: Period, services: Service[]) {
   // Oportunidades (sempre de agora, não dependem do período)
   const today = day(new Date());
   const in30 = day(addMonths(new Date(), 1));
+  const in7 = day(addDays(new Date(), 7));
+  // Em aberto = ainda não atendido (o que só está agendado continua "a atender")
+  const toServe = (g: GiftRow) => Number(g.amount) - Number(g.used);
+  const openGifts = gifts.filter((g) => g.state === "ativo" && toServe(g) > 0);
   const opportunities: Opportunities = {
     lapsed: clients
       .filter((c) => (c.days_since_last ?? 0) > 60 && !c.next_visit && Number(c.total_spent) > 0)
@@ -317,6 +357,20 @@ export async function loadAnalytics(p: Period, services: Service[]) {
       .filter((x) => x.state === "ativo" && x.available > 0 && x.expires_at && x.expires_at >= today && x.expires_at <= in30)
       .sort((a, b) => (a.expires_at ?? "").localeCompare(b.expires_at ?? ""))
       .map((x) => ({ ...x, client: clientById.get(x.client_id) })),
+    giftsOpen: { count: openGifts.length, balance: openGifts.reduce((s, g) => s + toServe(g), 0) },
+    // Lembrete só para o saldo que ainda não tem horário marcado
+    giftsExpiring: openGifts
+      .filter((g) => Number(g.balance) > 0 && g.expires_at >= today && g.expires_at <= in7)
+      .sort((a, b) => a.expires_at.localeCompare(b.expires_at))
+      .map((g) => ({ ...g, buyer: clientById.get(g.buyer_id) })),
+    // Todas que já vieram, sem filtro (regra do Google: não pedir só para as mais satisfeitas)
+    reviews: {
+      done: clients.filter((c) => c.reviewed_at).length,
+      waiting: clients.filter((c) => c.review_asked_at && !c.reviewed_at).length,
+      toAsk: clients
+        .filter((c) => c.visits > 0 && !c.review_asked_at && !c.reviewed_at)
+        .sort((a, b) => (b.last_visit ?? "").localeCompare(a.last_visit ?? "")),
+    },
   };
 
   return { analytics, previous, opportunities, breakEven };

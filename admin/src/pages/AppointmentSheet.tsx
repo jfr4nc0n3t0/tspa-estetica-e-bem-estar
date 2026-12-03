@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { addDays, addMinutes, parseISO } from "date-fns";
-import { Check, MessageCircle, Package, Plus, Trash2, X } from "lucide-react";
+import { Check, Gift, MessageCircle, Package, Plus, Star, Trash2, X } from "lucide-react";
 import { Sheet } from "../components/Sheet";
 import { Button, Field, Input, Segmented, Select, Switch, Textarea } from "../components/ui";
 import { useConfirm } from "../components/Confirm";
@@ -20,14 +20,15 @@ import {
   type Service,
   type Status,
   type PackageUsage,
+  type GiftCardUsage,
 } from "../lib/types";
-import { afterVisitMessage, confirmationMessage, waLink } from "../lib/whatsapp";
+import { afterVisitMessage, confirmationMessage, reviewMessage, waLink } from "../lib/whatsapp";
 
 export type AppointmentDefaults = { date?: string; time?: string; room?: 1 | 2; clientId?: string; leadId?: string };
 
 type LeadInfo = { id: string; name: string; whatsapp: string; interest: string | null; client_id: string | null };
 
-type ClientOption = Pick<Client, "id" | "name" | "whatsapp" | "allergies" | "pregnant" | "massage_pressure" | "preferences">;
+type ClientOption = Pick<Client, "id" | "name" | "whatsapp" | "allergies" | "pregnant" | "massage_pressure" | "preferences" | "review_asked_at" | "reviewed_at">;
 
 export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults }: {
   open: boolean;
@@ -59,12 +60,18 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
   const [price, setPrice] = useState("0");
   const [status, setStatus] = useState<Status>("agendado");
   const [payment, setPayment] = useState<PaymentMethod | "">("");
+  const [review, setReview] = useState<{ asked: string | null; done: string | null }>({ asked: null, done: null });
   const [paid, setPaid] = useState(false);
   const [paidAt, setPaidAt] = useState("");
   // Pacotes da cliente e o que está sendo usado neste atendimento
   const [clientPackages, setClientPackages] = useState<PackageUsage[]>([]);
   const [packageId, setPackageId] = useState<string | null>(null);
   const [packageTouched, setPackageTouched] = useState(false);
+  // Vale-presente: qual vale e quanto dele usar neste atendimento
+  const [giftCards, setGiftCards] = useState<GiftCardUsage[]>([]);
+  const [giftId, setGiftId] = useState<string | null>(null);
+  const [giftAmount, setGiftAmount] = useState("");
+  const [pickingGift, setPickingGift] = useState(false);
   const today = toDateInput(new Date());
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
@@ -89,11 +96,13 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
       setRoom(appointment.room);
       setPrice(String(appointment.price));
       setStatus(appointment.status);
-      setPayment(appointment.payment_method ?? "");
+      setPayment(appointment.payment_method && appointment.payment_method !== "vale" ? appointment.payment_method : "");
       setPaid(appointment.paid);
       setPaidAt(appointment.paid_at ?? "");
       setPackageId(appointment.package_id ?? null);
       setPackageTouched(true);
+      setGiftId(appointment.gift_card_id ?? null);
+      setGiftAmount(appointment.gift_card_id ? String(appointment.gift_amount) : "");
       setNotes(appointment.notes ?? "");
     } else {
       setClientMode("existing");
@@ -112,12 +121,19 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
       setPaidAt("");
       setPackageId(null);
       setPackageTouched(false);
+      setGiftId(null);
+      setGiftAmount("");
       setNotes("");
     }
     setLead(null);
+    setPickingGift(false);
+    // Vales com saldo (e o deste atendimento, mesmo que já usado/vencido)
+    run(supabase.from("gift_card_usage").select("*").order("expires_at"))
+      .then((rows) => setGiftCards(((rows ?? []) as GiftCardUsage[]).filter((g) => g.state === "ativo" || g.id === appointment?.gift_card_id)))
+      .catch(() => setGiftCards([]));
     const leadId = !appointment ? defaults?.leadId : undefined;
     Promise.all([
-      run(supabase.from("clients").select("id, name, whatsapp, allergies, pregnant, massage_pressure, preferences").order("name")),
+      run(supabase.from("clients").select("id, name, whatsapp, allergies, pregnant, massage_pressure, preferences, review_asked_at, reviewed_at").order("name")),
       leadId ? run(supabase.from("leads").select("id, name, whatsapp, interest, client_id").eq("id", leadId).maybeSingle()) : null,
     ])
       .then(([rows, leadRow]) => {
@@ -146,6 +162,20 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
   }, [open, appointment?.id]);
 
   const selectedClient = clients.find((c) => c.id === clientId);
+
+  // Avaliação no Google da cliente (aparece no atendimento concluído)
+  useEffect(() => {
+    setReview({ asked: selectedClient?.review_asked_at ?? null, done: selectedClient?.reviewed_at ?? null });
+  }, [selectedClient?.id, selectedClient?.review_asked_at, selectedClient?.reviewed_at]);
+
+  async function markReview(field: "review_asked_at" | "reviewed_at") {
+    if (!selectedClient) return;
+    const value = toDateInput(new Date());
+    setReview((r) => (field === "review_asked_at" ? { ...r, asked: value } : { ...r, done: value }));
+    setClients((list) => list.map((c) => (c.id === selectedClient.id ? { ...c, [field]: value } : c)));
+    const { error: reviewError } = await supabase.from("clients").update({ [field]: value }).eq("id", selectedClient.id);
+    if (reviewError) setError(friendlyError(reviewError));
+  }
   const selectedServices = serviceIds.map((id) => services.find((s) => s.id === id)).filter((s): s is Service => Boolean(s));
   const serviceOptions = services.filter((s) => s.active && !serviceIds.includes(s.id));
   // Atendimento antigo cujo serviço foi apagado do cadastro: mantém nome e duração que já tinha
@@ -234,6 +264,47 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     }
   }
 
+  // ----- Vale-presente -----
+  const usingGift = !usingPackage && giftId ? giftCards.find((g) => g.id === giftId) : undefined;
+  /** Saldo disponível para este atendimento (inclui o que ele mesmo já reservava do vale) */
+  const giftRoom = (g: GiftCardUsage) =>
+    Number(g.balance) + (appointment?.gift_card_id === g.id && appointment.status !== "cancelado" ? Number(appointment.gift_amount) : 0);
+  const priceNum = Number(price.replace(",", ".")) || 0;
+  const giftNum = usingGift ? Math.min(Number(giftAmount.replace(",", ".")) || 0, priceNum) : 0;
+  const dueNow = Math.max(0, priceNum - giftNum);
+  const giftCoversAll = Boolean(usingGift) && giftNum > 0 && dueNow === 0;
+  // Vales que servem: com saldo e válidos na data. Os do nome da cliente aparecem primeiro.
+  const giftOptions = useMemo(() => {
+    const who = nameKey(clientMode === "existing" ? selectedClient?.name ?? "" : newName);
+    const first = who.split(" ")[0];
+    const score = (g: GiftCardUsage) => {
+      const r = nameKey(g.recipient_name ?? "");
+      return r && (r === who || (first && r.split(" ")[0] === first)) ? 0 : r ? 2 : 1;
+    };
+    return giftCards
+      .filter((g) => g.id === appointment?.gift_card_id || (giftRoom(g) > 0 && g.expires_at >= date))
+      .sort((a, b) => score(a) - score(b) || a.expires_at.localeCompare(b.expires_at));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [giftCards, clientMode, selectedClient?.name, newName, date, appointment?.gift_card_id]);
+
+  function chooseGift(g: GiftCardUsage) {
+    setGiftId(g.id);
+    setGiftAmount(String(Math.min(giftRoom(g), priceNum)));
+    setPickingGift(false);
+    // O que o vale não cobre continua com a forma de pagamento escolhida
+    if (Math.min(giftRoom(g), priceNum) >= priceNum) {
+      setPaid(false);
+      setPaidAt("");
+      setPayment("");
+    }
+  }
+
+  function removeGift() {
+    setGiftId(null);
+    setGiftAmount("");
+    setPickingGift(false);
+  }
+
   /** Troca a lista de serviços e soma duração e valor. */
   function applyServices(ids: string[]) {
     setServiceIds(ids);
@@ -256,7 +327,12 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
       return setError(professionals.some((p) => p.active) ? "Escolha a profissional." : "Cadastre uma profissional em Mais → Profissionais.");
     }
     if (Number.isNaN(priceValue) || priceValue < 0) return setError("Valor inválido.");
-    if (!usingPackage && paid && !payment) return setError("Escolha a forma de pagamento para marcar como pago.");
+    if (usingGift) {
+      if (giftNum <= 0) return setError("Informe quanto do vale usar.");
+      if (giftNum > giftRoom(usingGift) + 0.001) return setError(`O vale ${usingGift.code} só tem ${brl(giftRoom(usingGift))} de saldo.`);
+      if (date > usingGift.expires_at) return setError(`O vale ${usingGift.code} vence em ${fmt(`${usingGift.expires_at}T00:00:00`, "dd/MM/yyyy")}.`);
+    }
+    if (!usingPackage && !giftCoversAll && paid && !payment) return setError("Escolha a forma de pagamento para marcar como pago.");
     if (paid && paidAt > today) return setError("A data do pagamento não pode ser no futuro.");
 
     const range = buildRange(date, time, durationMin);
@@ -309,9 +385,12 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
         status,
         // Sessão de pacote: o banco marca como paga (na data da venda) e não cria nova entrada
         package_id: usingPackage ? usingPackage.id : null,
-        payment_method: usingPackage ? "pacote" : payment || null,
-        paid: usingPackage ? true : paid,
-        paid_at: usingPackage ? null : paid ? paidAt || null : null,
+        // Vale-presente: o banco desconta do saldo; se cobre tudo, marca pago sem nova entrada
+        gift_card_id: usingGift ? usingGift.id : null,
+        gift_amount: usingGift ? giftNum : 0,
+        payment_method: usingPackage ? "pacote" : giftCoversAll ? "vale" : payment || null,
+        paid: usingPackage || giftCoversAll ? true : paid,
+        paid_at: usingPackage || giftCoversAll ? null : paid ? paidAt || null : null,
         notes: notes.trim() || null,
       };
 
@@ -396,6 +475,16 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
       }
     >
       <div className="space-y-4">
+        {editing && appointment?.status === "concluido" && selectedClient && (
+          <ReviewBox
+            name={selectedClient.name}
+            whatsapp={selectedClient.whatsapp}
+            asked={review.asked}
+            done={review.done}
+            onAsked={() => markReview("review_asked_at")}
+            onDone={() => markReview("reviewed_at")}
+          />
+        )}
         {lead && (
           <p className="rounded-xl bg-primary/10 px-3.5 py-2.5 text-sm text-primary">
             Agendamento do lead <strong className="font-semibold">{lead.name}</strong>. Ele só vai para “Agendou” quando você salvar.
@@ -625,9 +714,27 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
           </Field>
         </div>
 
-        {!usingPackage && (
+        {!usingPackage && (usingGift || giftOptions.length > 0) && (
+          <GiftBlock
+            gift={usingGift}
+            options={giftOptions}
+            picking={pickingGift}
+            onPick={() => setPickingGift(true)}
+            onCancelPick={() => setPickingGift(false)}
+            onChoose={chooseGift}
+            onRemove={removeGift}
+            room={giftRoom}
+            amount={giftAmount}
+            onAmount={setGiftAmount}
+            price={priceNum}
+            giftNum={giftNum}
+            dueNow={dueNow}
+          />
+        )}
+
+        {!usingPackage && !giftCoversAll && (
           <>
-            <Field label="Forma de pagamento">
+            <Field label={usingGift ? `Forma de pagamento (restante: ${brl(dueNow)})` : "Forma de pagamento"}>
               <Select value={payment} onChange={(e) => setPayment(e.target.value as PaymentMethod | "")}>
                 <option value="">Ainda não definida</option>
                 {/* "Pacote" só aparece em atendimentos antigos que já usavam; os novos usam o controle de pacotes */}
@@ -682,5 +789,156 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
         )}
       </div>
     </Sheet>
+  );
+}
+
+/** Atendimento concluído: pedir avaliação no Google (uma vez por cliente) */
+function ReviewBox({ name, whatsapp, asked, done, onAsked, onDone }: {
+  name: string;
+  whatsapp: string | null;
+  asked: string | null;
+  done: string | null;
+  onAsked: () => void;
+  onDone: () => void;
+}) {
+  const day = (d: string) => fmt(`${d}T00:00:00`, "dd/MM");
+  return (
+    <div className="flex items-center gap-3 rounded-2xl border border-border/80 px-4 py-3">
+      <Star className={done ? "h-5 w-5 shrink-0 fill-primary text-primary" : "h-5 w-5 shrink-0 text-muted-foreground"} aria-hidden="true" />
+      <p className="min-w-0 flex-1 text-sm">
+        <span className="font-medium">Avaliação no Google</span>
+        <span className="block text-xs text-muted-foreground">
+          {done ? `Avaliou em ${day(done)}` : asked ? `Pedimos em ${day(asked)} · aguardando` : "Ainda não pedimos para ela"}
+        </span>
+      </p>
+      {!done && !asked && whatsapp && (
+        <a
+          href={waLink(whatsapp, reviewMessage(name))}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={onAsked}
+          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-primary px-3.5 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+        >
+          <Star className="h-3.5 w-3.5" /> Pedir avaliação
+        </a>
+      )}
+      {!done && asked && (
+        <button
+          type="button"
+          onClick={onDone}
+          className="inline-flex h-9 shrink-0 items-center gap-1 rounded-full border border-primary/50 px-3.5 text-sm font-medium text-primary hover:bg-primary/10"
+        >
+          <Check className="h-3.5 w-3.5" /> Ela avaliou
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Pagar (todo ou em parte) com um vale-presente: escolher o vale e quanto usar */
+function GiftBlock({ gift, options, picking, onPick, onCancelPick, onChoose, onRemove, room, amount, onAmount, price, giftNum, dueNow }: {
+  gift: GiftCardUsage | undefined;
+  options: GiftCardUsage[];
+  picking: boolean;
+  onPick: () => void;
+  onCancelPick: () => void;
+  onChoose: (g: GiftCardUsage) => void;
+  onRemove: () => void;
+  room: (g: GiftCardUsage) => number;
+  amount: string;
+  onAmount: (v: string) => void;
+  price: number;
+  giftNum: number;
+  dueNow: number;
+}) {
+  const day = (d: string) => fmt(`${d}T00:00:00`, "dd/MM");
+
+  if (!gift && !picking) {
+    return (
+      <button
+        type="button"
+        onClick={onPick}
+        className="flex w-full items-center gap-3 rounded-2xl border border-dashed border-input px-4 py-3 text-left text-sm hover:bg-muted/50"
+      >
+        <Gift className="h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
+        <span className="flex-1">
+          <span className="font-medium">Pagar com vale-presente</span>
+          <span className="block text-xs text-muted-foreground">{options.length} {options.length === 1 ? "vale em aberto" : "vales em aberto"}</span>
+        </span>
+      </button>
+    );
+  }
+
+  if (!gift) {
+    return (
+      <div className="rounded-2xl border border-primary/35 bg-primary/5 p-3">
+        <div className="mb-2 flex items-center justify-between px-1">
+          <p className="text-sm font-medium">Qual vale?</p>
+          <button type="button" onClick={onCancelPick} className="text-xs text-muted-foreground hover:text-foreground">Cancelar</button>
+        </div>
+        <ul className="space-y-1.5">
+          {options.map((g) => (
+            <li key={g.id}>
+              <button
+                type="button"
+                onClick={() => onChoose(g)}
+                className="flex w-full items-center gap-3 rounded-xl border border-border/80 bg-card px-3 py-2.5 text-left hover:border-primary/50"
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium">{g.recipient_name ?? "Sem nome"} · {g.description}</span>
+                  <span className="block text-xs text-muted-foreground">
+                    presente de {g.buyer_name.split(" ")[0]} · vale até {day(g.expires_at)}
+                  </span>
+                </span>
+                <span className="shrink-0 text-right">
+                  <span className="block text-sm font-semibold tabular-nums">{brl(room(g))}</span>
+                  <span className="block font-mono text-[0.68rem] text-muted-foreground">{g.code}</span>
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
+
+  return (
+    <div className="rounded-2xl border border-primary/35 bg-primary/10 px-4 py-3">
+      <div className="flex items-start gap-3">
+        <Gift className="mt-0.5 h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-medium">Vale-presente <span className="font-mono text-xs text-muted-foreground">{gift.code}</span></p>
+          <p className="truncate text-xs text-muted-foreground">
+            {gift.description} · presente de {gift.buyer_name.split(" ")[0]} · saldo {brl(room(gift))}
+          </p>
+        </div>
+        <button type="button" onClick={onRemove} className="rounded-full p-1 text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="Não usar o vale">
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+      <div className="mt-3 space-y-1.5 border-t border-primary/20 pt-3 text-sm">
+        <div className="flex items-center justify-between gap-3">
+          <label htmlFor="gift-amount" className="whitespace-nowrap">Usar do vale (R$)</label>
+          <Input id="gift-amount" inputMode="decimal" value={amount} onChange={(e) => onAmount(e.target.value)} className="h-9 w-28 text-right tabular-nums" />
+        </div>
+        <div className="flex justify-between text-muted-foreground">
+          <span>Valor do atendimento</span>
+          <span className="tabular-nums">{brl(price)}</span>
+        </div>
+        <div className="flex justify-between text-muted-foreground">
+          <span>Pago com o vale</span>
+          <span className="tabular-nums">− {brl(giftNum)}</span>
+        </div>
+        <div className="flex justify-between font-medium">
+          <span>{dueNow > 0 ? "A cobrar à parte" : "A receber agora"}</span>
+          <span className="tabular-nums">{brl(dueNow)}</span>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          {dueNow > 0
+            ? "A diferença entra no Financeiro quando marcar como pago, abaixo."
+            : "Já pago na venda do vale. Não gera nova entrada no Financeiro."}
+        </p>
+      </div>
+    </div>
   );
 }

@@ -8,7 +8,7 @@ import { useAppData } from "../lib/appData";
 import { friendlyError } from "../lib/errors";
 import { brl, fmt } from "../lib/format";
 import { run, supabase } from "../lib/supabase";
-import { PAYMENT_LABEL, type Appointment, type PaymentMethod, type Status } from "../lib/types";
+import { PAYMENT_LABEL, amountDue, type Appointment, type PaymentMethod, type Status } from "../lib/types";
 
 /** "Hoje, 10:00" · "Ontem, 16:30" · "Seg, 24/11 às 09:00" */
 function whenLabel(startsAt: string) {
@@ -99,7 +99,7 @@ export function PendingSheet({ open, onClose, onChanged, onOpenAppointment }: {
                       </span>
                     </button>
                     <span className="shrink-0 text-right">
-                      <span className="block font-medium tabular-nums">{brl(a.price)}</span>
+                      <span className="block font-medium tabular-nums">{brl(a.paid ? a.price : amountDue(a))}</span>
                       {a.paid && <span className="text-xs text-primary">já pago</span>}
                     </span>
                   </div>

@@ -12,6 +12,7 @@ import { run, supabase } from "../lib/supabase";
 import {
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
+  amountDue,
   PAYMENT_LABEL,
   type Appointment,
   type PaymentMethod,
@@ -56,7 +57,7 @@ export default function Financeiro() {
   const fromAppointments = income.filter((t) => t.appointment_id);
   const ticket = fromAppointments.length ? fromAppointments.reduce((s, t) => s + Number(t.amount), 0) / fromAppointments.length : 0;
   const pendingList = pending.data ?? [];
-  const pendingTotal = pendingList.reduce((s, a) => s + Number(a.price), 0);
+  const pendingTotal = pendingList.reduce((s, a) => s + amountDue(a), 0);
 
   const byCategory = useMemo(() => {
     const map = new Map<string, { kind: Transaction["kind"]; total: number }>();
@@ -169,7 +170,7 @@ export default function Financeiro() {
                         {a.service_name} · {fmt(a.starts_at, "dd/MM")}
                       </p>
                     </div>
-                    <span className="tabular-nums">{brl(a.price)}</span>
+                    <span className="tabular-nums">{brl(amountDue(a))}</span>
                     <Button size="sm" variant="secondary" onClick={() => setReceiving(a)}>
                       Recebi
                     </Button>
@@ -789,7 +790,7 @@ function ReceiveSheet({ appointment, onClose, onSaved }: { appointment: Appointm
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    setPayment(appointment?.payment_method ?? "pix");
+    setPayment(appointment?.payment_method && appointment.payment_method !== "vale" ? appointment.payment_method : "pix");
     setError(null);
   }, [appointment]);
 
@@ -813,7 +814,7 @@ function ReceiveSheet({ appointment, onClose, onSaved }: { appointment: Appointm
       open={appointment !== null}
       onClose={onClose}
       title="Registrar pagamento"
-      footer={<Button className="w-full" onClick={confirm} loading={saving}>Confirmar {appointment && brl(appointment.price)}</Button>}
+      footer={<Button className="w-full" onClick={confirm} loading={saving}>Confirmar {appointment && brl(amountDue(appointment))}</Button>}
     >
       {appointment && (
         <div className="space-y-4">

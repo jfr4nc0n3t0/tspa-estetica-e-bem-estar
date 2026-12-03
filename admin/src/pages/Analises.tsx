@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "wouter";
-import { ChevronLeft, ChevronRight, MessageCircle } from "lucide-react";
+import { ChevronLeft, ChevronRight, MessageCircle, Star } from "lucide-react";
 import { Card, ErrorBox, PageHeader, Segmented, SectionTitle, Spinner, cx } from "../components/ui";
 import { useAppData } from "../lib/appData";
 import {
@@ -19,9 +19,12 @@ import {
   type Ranked,
 } from "../lib/analytics";
 import { friendlyError } from "../lib/errors";
-import { brlRound, plural } from "../lib/format";
+import { brlRound, fmt, plural, toDateInput } from "../lib/format";
+import { friendlyError as errorText } from "../lib/errors";
+import { run, supabase } from "../lib/supabase";
+import { useToast } from "../components/Toast";
 import { SOURCE_LABEL } from "../lib/types";
-import { missYouMessage, packageExpiringMessage, waLink } from "../lib/whatsapp";
+import { giftExpiringMessage, missYouMessage, packageExpiringMessage, reviewMessage, waLink } from "../lib/whatsapp";
 
 const TOP = 5;
 const DAYS = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
@@ -175,6 +178,9 @@ function Content({ period, goal, analytics: a, previous, opportunities: o, break
       <SectionTitle>Vale uma mensagem</SectionTitle>
       <Lapsed items={o.lapsed} />
 
+      <SectionTitle>Avaliações no Google</SectionTitle>
+      <Reviews reviews={o.reviews} />
+
       <SectionTitle>Pacotes</SectionTitle>
       <div className="grid grid-cols-2 gap-2.5">
         <Card className="p-3.5">
@@ -204,6 +210,42 @@ function Content({ period, goal, analytics: a, previous, opportunities: o, break
           ))}
         </Card>
       )}
+
+      <SectionTitle>Vales-presente</SectionTitle>
+      <div className="grid grid-cols-2 gap-2.5">
+        <Card className="p-3.5">
+          <p className="font-serif text-3xl leading-none">{o.giftsOpen.count}</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {o.giftsOpen.count === 1 ? "vale em aberto" : "vales em aberto"}
+            {o.giftsOpen.balance > 0 && <> · {brlRound(o.giftsOpen.balance)} já no caixa, a atender</>}
+          </p>
+        </Card>
+        <Card className="p-3.5">
+          <p className="font-serif text-3xl leading-none">{a.giftsSold.count}</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {a.giftsSold.count === 1 ? "vendido" : "vendidos"} no período{a.giftsSold.amount > 0 && <> · {brlRound(a.giftsSold.amount)}</>}
+          </p>
+        </Card>
+      </div>
+      {o.giftsExpiring.length > 0 && (
+        <Card className="mt-2.5 divide-y divide-border/70">
+          <p className="px-4 pb-1 pt-3 text-xs text-muted-foreground">Vencem nos próximos 7 dias (a mensagem vai para quem comprou)</p>
+          {o.giftsExpiring.map((g) => (
+            <div key={g.id} className="flex items-center gap-3 px-4 py-3">
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-medium">{g.recipient_name ?? "Sem nome"} · {g.description}</p>
+                <p className="text-xs text-muted-foreground">
+                  saldo {brlRound(g.balance)} · vence em {fmt(`${g.expires_at}T00:00:00`, "dd/MM")} · de {g.buyer?.name.split(" ")[0] ?? "cliente"}
+                </p>
+              </div>
+              {g.buyer?.whatsapp && (
+                <WaButton href={waLink(g.buyer.whatsapp, giftExpiringMessage(g.buyer.name, g.recipient_name, Number(g.balance), g.expires_at))} label={`Lembrar ${g.buyer.name} do vale`} />
+              )}
+            </div>
+          ))}
+        </Card>
+      )}
+      <p className="mt-2 text-xs text-muted-foreground">Vale vencido sem uso continua no caixa: o dinheiro entrou na venda.</p>
 
       <p className="mt-8 text-center text-xs text-muted-foreground">
         Atendimentos contam os concluídos. Dinheiro segue o Financeiro (data do pagamento).
@@ -491,6 +533,84 @@ function Lapsed({ items }: { items: Opportunities["lapsed"] }) {
         </button>
       )}
     </Card>
+  );
+}
+
+/** Pedir avaliação no Google para todas que já vieram (uma vez por cliente) */
+function Reviews({ reviews }: { reviews: Opportunities["reviews"] }) {
+  const toast = useToast();
+  const [asked, setAsked] = useState<Set<string>>(new Set());
+  const [all, setAll] = useState(false);
+  const list = reviews.toAsk.filter((c) => !asked.has(c.id));
+  const shown = all ? list : list.slice(0, TOP);
+
+  async function markAsked(id: string) {
+    setAsked((s) => new Set(s).add(id));
+    try {
+      await run(supabase.from("clients").update({ review_asked_at: toDateInput(new Date()) }).eq("id", id));
+    } catch (err) {
+      setAsked((s) => {
+        const next = new Set(s);
+        next.delete(id);
+        return next;
+      });
+      toast(errorText(err), "error");
+    }
+  }
+
+  return (
+    <>
+      <div className="grid grid-cols-3 gap-2.5">
+        {[
+          { n: reviews.done, label: reviews.done === 1 ? "avaliou" : "avaliaram" },
+          { n: reviews.waiting + asked.size, label: "pedidos sem resposta" },
+          { n: list.length, label: "falta pedir" },
+        ].map((k) => (
+          <Card key={k.label} className="p-3.5">
+            <p className="font-serif text-3xl leading-none">{k.n}</p>
+            <p className="mt-1 text-xs text-muted-foreground">{k.label}</p>
+          </Card>
+        ))}
+      </div>
+      {list.length > 0 && (
+        <Card className="mt-2.5 divide-y divide-border/70">
+          <p className="px-4 pb-1 pt-3 text-xs text-muted-foreground">Falta pedir avaliação · das visitas mais recentes para as mais antigas</p>
+          {shown.map((c) => (
+            <div key={c.id} className="flex items-center gap-3 px-4 py-3">
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-medium">{c.name}</p>
+                <p className="text-xs text-muted-foreground">
+                  {c.last_visit ? `última visita ${fmt(c.last_visit, "dd/MM")}` : "sem visita"} · {plural(c.visits, "visita", "visitas")}
+                </p>
+              </div>
+              {c.whatsapp ? (
+                <a
+                  href={waLink(c.whatsapp, reviewMessage(c.name))}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => markAsked(c.id)}
+                  aria-label={`Pedir avaliação para ${c.name}`}
+                  className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-border text-primary hover:bg-primary/10"
+                >
+                  <Star className="h-4 w-4" />
+                </a>
+              ) : (
+                <span className="text-xs text-muted-foreground">sem WhatsApp</span>
+              )}
+            </div>
+          ))}
+          {list.length > TOP && (
+            <button type="button" onClick={() => setAll((v) => !v)} className="w-full px-4 py-2.5 text-left text-sm font-medium text-primary">
+              {all ? "Mostrar menos" : `Ver todas (${list.length})`}
+            </button>
+          )}
+        </Card>
+      )}
+      <p className="mt-2 text-xs text-muted-foreground">
+        Ao tocar, abre o WhatsApp e a cliente sai da lista. Quando ela avaliar, marque na ficha dela (o Google não avisa o painel).
+        Peça para todas, sem oferecer nada em troca: é a regra do Google.
+      </p>
+    </>
   );
 }
 
