@@ -6,7 +6,8 @@ import { useToast } from "../components/Toast";
 import { Button, Field, Input, Segmented, Select, Textarea, cx } from "../components/ui";
 import { useAppData } from "../lib/appData";
 import { friendlyError } from "../lib/errors";
-import { X } from "lucide-react";
+import { UserRound, X } from "lucide-react";
+import { useLocation } from "wouter";
 import { brl, fmt, nameKey, normalize, phone, phoneKey, toDateInput } from "../lib/format";
 import { run, supabase } from "../lib/supabase";
 import { GIFT_VALID_DAYS, PAYMENT_LABEL, comboPrices, comboTotal, type GiftCard, type GiftCardUsage } from "../lib/types";
@@ -22,15 +23,24 @@ const expiryFrom = (giftDate: string) => format(addDays(parseISO(giftDate), GIFT
 /**
  * Vender (ou editar) um vale-presente. O vale é um saldo em reais: pode ser um ou vários
  * cuidados (o painel soma) ou só um valor. Quem vai receber pode ficar em branco.
+ * Sem buyerId (venda pelo Financeiro ou pela lista de vales): pergunta quem comprou.
  */
-export function GiftCardSheet({ open, onClose, onSaved, buyerId, buyerName, gift }: {
+export function GiftCardSheet({ open, onClose, onSaved, buyerId: fixedBuyerId, buyerName: fixedBuyerName, gift }: {
   open: boolean;
   onClose: () => void;
   onSaved: () => void;
-  buyerId: string;
-  buyerName: string;
+  buyerId?: string | null;
+  buyerName?: string | null;
   gift: GiftCardUsage | null;
 }) {
+  const [, navigate] = useLocation();
+  // Quem comprou: já definido (ficha da cliente / vale existente) ou escolhido aqui
+  const askBuyer = !gift && !fixedBuyerId;
+  const [buyerMode, setBuyerMode] = useState<"existing" | "new">("existing");
+  const [buyerPick, setBuyerPick] = useState<string | null>(null);
+  const [buyerQuery, setBuyerQuery] = useState("");
+  const [buyerNewName, setBuyerNewName] = useState("");
+  const [buyerNewWhatsapp, setBuyerNewWhatsapp] = useState("");
   const { services } = useAppData();
   const toast = useToast();
   const confirm = useConfirm();
@@ -60,6 +70,11 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId, buyerName, gift
     setRecipientMode("existing");
     setNewName("");
     setNewWhatsapp("");
+    setBuyerMode("existing");
+    setBuyerPick(null);
+    setBuyerQuery("");
+    setBuyerNewName("");
+    setBuyerNewWhatsapp("");
     run(supabase.from("clients").select("id, name, whatsapp").order("name"))
       .then((rows) => setClients((rows ?? []) as RecipientOption[]))
       .catch(() => setClients([]));
@@ -93,6 +108,23 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId, buyerName, gift
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, gift?.id]);
 
+  const buyerSelected = buyerPick ? clients.find((c) => c.id === buyerPick) : undefined;
+  const buyerId = gift?.buyer_id ?? fixedBuyerId ?? buyerSelected?.id ?? null;
+  const buyerName = gift?.buyer_name ?? fixedBuyerName ?? buyerSelected?.name ?? (buyerMode === "new" ? buyerNewName.trim() : "");
+  const buyerMatches = useMemo(() => {
+    const q = normalize(buyerQuery.trim());
+    if (!askBuyer || !q) return [];
+    return clients.filter((c) => normalize(c.name).includes(q) || (c.whatsapp ?? "").includes(q)).slice(0, 6);
+  }, [askBuyer, clients, buyerQuery]);
+  const buyerNewMatch = useMemo(() => {
+    if (!askBuyer || buyerMode !== "new") return null;
+    const pk = phoneKey(buyerNewWhatsapp);
+    const nk = nameKey(buyerNewName);
+    const byPhone = pk.length >= 10 ? clients.find((c) => c.whatsapp && phoneKey(c.whatsapp) === pk) : undefined;
+    const byName = nk.length >= 2 ? clients.find((c) => nameKey(c.name) === nk) : undefined;
+    return byPhone ? { client: byPhone, by: "whatsapp" as const } : byName ? { client: byName, by: "nome" as const } : null;
+  }, [askBuyer, buyerMode, clients, buyerNewName, buyerNewWhatsapp]);
+
   const selected = recipientId ? clients.find((c) => c.id === recipientId) : undefined;
   const matches = useMemo(() => {
     const q = normalize(query.trim());
@@ -125,6 +157,11 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId, buyerName, gift
 
   async function save() {
     setError(null);
+    if (askBuyer) {
+      if (buyerMode === "existing" && !buyerSelected) return setError("Escolha quem comprou ou cadastre uma nova cliente.");
+      if (buyerMode === "new" && buyerNewName.trim().length < 2) return setError("Digite o nome de quem comprou.");
+      if (buyerNewMatch) return setError(`${buyerNewMatch.client.name} já está cadastrada com esse ${buyerNewMatch.by === "whatsapp" ? "WhatsApp" : "nome"}. Use a cliente existente.`);
+    }
     const finalDescription = mode === "valor" ? FREE_VALUE : description.trim();
     if (finalDescription.length < 2) return setError("Escolha pelo menos um cuidado ou mude para “Um valor”.");
     if (Number.isNaN(amountNum) || amountNum <= 0) return setError("Valor inválido.");
@@ -139,8 +176,11 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId, buyerName, gift
       return setError("Nome de quem vai receber muito curto.");
     }
 
+    if (askBuyer && buyerMode === "new" && recipientMode === "new" && nameKey(buyerNewName) === nameKey(newName)) {
+      return setError("Quem comprou e quem recebe estão com o mesmo nome.");
+    }
     const payload = {
-      buyer_id: buyerId,
+      buyer_id: buyerId as string,
       recipient_id: selected?.id ?? null,
       recipient_name: selected?.name ?? (typed || null),
       description: finalDescription,
@@ -153,7 +193,19 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId, buyerName, gift
     };
     setSaving(true);
     let createdId: string | null = null;
+    let createdBuyerId: string | null = null;
     try {
+      if (askBuyer && buyerMode === "new") {
+        const created = (await run(
+          supabase
+            .from("clients")
+            .insert({ name: buyerNewName.trim().replace(/\s+/g, " "), whatsapp: buyerNewWhatsapp.replace(/\D/g, "") || null })
+            .select("id")
+            .single(),
+        )) as { id: string };
+        createdBuyerId = created.id;
+        payload.buyer_id = created.id;
+      }
       if (recipientMode === "new") {
         const created = (await run(
           supabase.from("clients").insert({ name: typed, whatsapp: newWhatsapp.replace(/\D/g, "") || null }).select("id").single(),
@@ -164,12 +216,15 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId, buyerName, gift
       if (gift) await run(supabase.from("gift_cards").update(payload).eq("id", gift.id));
       else await run(supabase.from("gift_cards").insert(payload));
       toast(
-        (gift ? "Vale atualizado." : "Vale vendido. O valor entrou no Financeiro.") + (createdId ? ` ${typed.split(" ")[0]} foi cadastrada.` : ""),
+        (gift ? "Vale atualizado." : "Vale vendido. O valor entrou no Financeiro.") +
+          (createdBuyerId ? ` ${buyerNewName.trim().split(" ")[0]} foi cadastrada.` : "") +
+          (createdId ? ` ${typed.split(" ")[0]} foi cadastrada.` : ""),
       );
       onSaved();
       onClose();
     } catch (err) {
       if (createdId) await supabase.from("clients").delete().eq("id", createdId);
+      if (createdBuyerId) await supabase.from("clients").delete().eq("id", createdBuyerId);
       setError(friendlyError(err));
     } finally {
       setSaving(false);
@@ -213,7 +268,104 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId, buyerName, gift
         </div>
       }
     >
-      <p className="mb-4 text-sm text-muted-foreground">Comprado por {buyerName}</p>
+      {askBuyer ? (
+        <div className="mb-4">
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="text-sm font-medium text-foreground/80">Quem comprou</span>
+            <button
+              type="button"
+              className="text-sm font-medium text-primary"
+              onClick={() => {
+                if (buyerMode === "existing") {
+                  setBuyerMode("new");
+                  setBuyerPick(null);
+                  if (buyerQuery.trim()) setBuyerNewName(buyerQuery.trim());
+                } else {
+                  setBuyerMode("existing");
+                }
+              }}
+            >
+              {buyerMode === "existing" ? "+ Nova cliente" : "Escolher existente"}
+            </button>
+          </div>
+          {buyerMode === "new" ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Input placeholder="Nome" value={buyerNewName} onChange={(e) => setBuyerNewName(e.target.value)} />
+              <Input placeholder="WhatsApp com DDD (opcional)" inputMode="tel" value={buyerNewWhatsapp} onChange={(e) => setBuyerNewWhatsapp(e.target.value)} />
+              {buyerNewMatch && (
+                <p className="rounded-xl bg-ochre/10 px-3.5 py-2.5 text-sm sm:col-span-2" role="status">
+                  {buyerNewMatch.by === "whatsapp" ? "Esse WhatsApp já é de " : "Já existe uma cliente chamada "}
+                  <strong>{buyerNewMatch.client.name}</strong>.{" "}
+                  <button
+                    type="button"
+                    className="font-medium text-primary underline-offset-2 hover:underline"
+                    onClick={() => { setBuyerMode("existing"); setBuyerPick(buyerNewMatch.client.id); }}
+                  >
+                    Usar esta cliente
+                  </button>
+                </p>
+              )}
+              <p className="text-xs text-muted-foreground sm:col-span-2">Ela é cadastrada em Clientes ao registrar a venda.</p>
+            </div>
+          ) : buyerSelected ? (
+            <div className="flex items-center justify-between rounded-xl border border-input bg-card px-3.5 py-2.5">
+              <div>
+                <p className="font-medium">{buyerSelected.name}</p>
+                {buyerSelected.whatsapp && <p className="text-sm text-muted-foreground">{phone(buyerSelected.whatsapp)}</p>}
+              </div>
+              <button type="button" onClick={() => { setBuyerPick(null); setBuyerQuery(""); }} aria-label="Trocar quem comprou" className="grid h-8 w-8 place-items-center rounded-full hover:bg-muted">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          ) : (
+            <div className="relative">
+              <Input placeholder="Buscar por nome ou WhatsApp" value={buyerQuery} onChange={(e) => setBuyerQuery(e.target.value)} autoComplete="off" aria-label="Buscar quem comprou" />
+              {buyerMatches.length > 0 && (
+                <ul className="absolute inset-x-0 top-12 z-20 overflow-hidden rounded-xl border border-border bg-card shadow-lg">
+                  {buyerMatches.map((c) => (
+                    <li key={c.id}>
+                      <button type="button" className="w-full px-3.5 py-2.5 text-left hover:bg-muted" onClick={() => { setBuyerPick(c.id); setBuyerQuery(""); }}>
+                        <span className="font-medium">{c.name}</span>
+                        {c.whatsapp && <span className="ml-2 text-sm text-muted-foreground">{phone(c.whatsapp)}</span>}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {buyerQuery.trim() && buyerMatches.length === 0 && (
+                <p className="mt-1.5 text-sm text-muted-foreground">
+                  Nenhuma cliente encontrada.{" "}
+                  <button type="button" className="font-medium text-primary" onClick={() => { setBuyerMode("new"); setBuyerNewName(buyerQuery.trim()); }}>
+                    Cadastrar “{buyerQuery.trim()}”
+                  </button>
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      ) : (
+        <p className="mb-4 text-sm text-muted-foreground">Comprado por {buyerName}</p>
+      )}
+      {gift && (
+        <div className="mb-4 flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => { onClose(); navigate(`/clientes?cliente=${gift.buyer_id}`); }}
+            className="inline-flex h-9 items-center gap-1.5 rounded-full border border-input bg-card px-3.5 text-sm font-medium hover:bg-muted"
+          >
+            <UserRound className="h-4 w-4" /> Ficha de {gift.buyer_name.split(" ")[0]}
+          </button>
+          {gift.recipient_id && gift.recipient_id !== gift.buyer_id && (
+            <button
+              type="button"
+              onClick={() => { onClose(); navigate(`/clientes?cliente=${gift.recipient_id}`); }}
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-input bg-card px-3.5 text-sm font-medium hover:bg-muted"
+            >
+              <UserRound className="h-4 w-4" /> Ficha de {(gift.recipient_name ?? "quem recebeu").split(" ")[0]}
+            </button>
+          )}
+        </div>
+      )}
       <div className="space-y-4">
         <div>
           <div className="mb-1.5 flex items-center justify-between">

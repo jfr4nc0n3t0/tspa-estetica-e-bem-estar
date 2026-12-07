@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { subDays } from "date-fns";
 import { AlertTriangle, Cake, CalendarPlus, Check, Eye, Gift, MessageCircle, Package, Plus, Search, SlidersHorizontal, Star } from "lucide-react";
-import { useLocation } from "wouter";
+import { useLocation, useSearch } from "wouter";
 import { DataList, type DataColumn } from "../components/DataList";
 import { Pagination } from "../components/Pagination";
 import { MenuOption, MenuSection, Popover } from "../components/Popover";
@@ -178,6 +178,17 @@ export default function Clientes() {
       setError(friendlyError(err));
     }
   }
+
+  // Vindo de outra tela (?cliente=ID, ex.: atalho no vale-presente): abre a ficha dela
+  const urlSearch = useSearch();
+  const [, goTo] = useLocation();
+  useEffect(() => {
+    const id = new URLSearchParams(urlSearch).get("cliente");
+    if (!id) return;
+    openById(id);
+    goTo("/clientes", { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlSearch]);
 
   function clearView() {
     setFilter("todas");

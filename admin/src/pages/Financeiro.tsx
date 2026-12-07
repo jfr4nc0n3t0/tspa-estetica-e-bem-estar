@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { addMonths, addYears, endOfMonth, endOfYear, getYear, setMonth as withMonth, startOfMonth, startOfYear } from "date-fns";
-import { CalendarClock, ChevronLeft, ChevronRight, FileText, Plus, Repeat } from "lucide-react";
+import { CalendarClock, ChevronLeft, ChevronRight, FileText, Gift, Plus, Repeat } from "lucide-react";
+import { Popover } from "../components/Popover";
+import { GiftCardSheet } from "./GiftCardSheet";
+import { GiftCardsSheet, loadGiftSummary } from "./GiftCardsSheet";
 import { Sheet } from "../components/Sheet";
 import { useConfirm } from "../components/Confirm";
 import { useToast } from "../components/Toast";
@@ -31,6 +34,8 @@ export default function Financeiro() {
   const [editingRecurring, setEditingRecurring] = useState<RecurringExpense | null>(null);
   const [receiving, setReceiving] = useState<Appointment | null>(null);
   const [invoicesOpen, setInvoicesOpen] = useState(false);
+  const [sellingGift, setSellingGift] = useState(false);
+  const [giftsOpen, setGiftsOpen] = useState(false);
   const { settings } = useAppData();
 
   // Período na tela: o mês escolhido ou o ano inteiro dele
@@ -53,6 +58,7 @@ export default function Financeiro() {
     [],
   );
 
+  const gifts = useLoad(loadGiftSummary, []);
   const invoices = useLoad(() => countInvoicesToRequest(settings.invoices_since), [settings.invoices_since]);
 
   const list = tx.data ?? [];
@@ -84,6 +90,7 @@ export default function Financeiro() {
     pending.reload();
     recurring.reload();
     invoices.reload();
+    gifts.reload();
   };
 
   // Meses futuros: despesas fixas que ainda vão ser lançadas (só aviso, não entram nos totais)
@@ -108,9 +115,38 @@ export default function Financeiro() {
         title="Financeiro"
         subtitle="Entradas, despesas e o que falta receber"
         action={
-          <Button onClick={() => setEditing("new")} aria-label="Novo lançamento">
-            <Plus className="h-4 w-4" /> <span className="hidden sm:inline">Lançamento</span>
-          </Button>
+          <Popover
+            className="w-64"
+            trigger={({ open, toggle }) => (
+              <Button onClick={toggle} aria-label="Novo lançamento" aria-haspopup="menu" aria-expanded={open}>
+                <Plus className="h-4 w-4" /> <span className="hidden sm:inline">Lançamento</span>
+              </Button>
+            )}
+          >
+            {(close) => (
+              <div role="menu" className="p-1">
+                {[
+                  { label: "Entrada ou despesa", hint: "Lançamento avulso", run: () => setEditing("new") },
+                  { label: "Despesa fixa", hint: "Lançada sozinha todo mês", run: () => setEditing("new-recurring") },
+                  { label: "Vale-presente", hint: "Vender e ligar a quem comprou", run: () => setSellingGift(true) },
+                ].map((o) => (
+                  <button
+                    key={o.label}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      close();
+                      o.run();
+                    }}
+                    className="block w-full rounded-lg px-3 py-2.5 text-left hover:bg-muted"
+                  >
+                    <span className="block text-sm font-medium">{o.label}</span>
+                    <span className="block text-xs text-muted-foreground">{o.hint}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </Popover>
         }
       />
 
@@ -186,6 +222,25 @@ export default function Financeiro() {
               </ul>
             </Card>
           )}
+
+          {/* Vales-presente com saldo */}
+          <SectionTitle>Vales-presente</SectionTitle>
+          <Card>
+            <button type="button" onClick={() => setGiftsOpen(true)} className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-muted/50">
+              <Gift className="h-4 w-4 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium">
+                  {gifts.data && gifts.data.count > 0 ? `${gifts.data.count} vale${gifts.data.count > 1 ? "s" : ""} com saldo` : "Nenhum vale com saldo"}
+                </span>
+                <span className="block text-sm text-muted-foreground">
+                  {gifts.data && gifts.data.count > 0
+                    ? `${brl(gifts.data.balance)} para usar${gifts.data.expiring ? ` · ${gifts.data.expiring} vence${gifts.data.expiring > 1 ? "m" : ""} em 7 dias` : ""}`
+                    : "Ver vales e vender um novo"}
+                </span>
+              </span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+            </button>
+          </Card>
 
           {/* Notas fiscais (pedido ao contador) */}
           <SectionTitle>Notas fiscais</SectionTitle>
@@ -334,6 +389,8 @@ export default function Financeiro() {
         onSaved={reloadAll}
       />
       <ReceiveSheet appointment={receiving} onClose={() => setReceiving(null)} onSaved={reloadAll} />
+      <GiftCardSheet open={sellingGift} onClose={() => setSellingGift(false)} onSaved={reloadAll} gift={null} />
+      <GiftCardsSheet open={giftsOpen} onClose={() => setGiftsOpen(false)} onChanged={reloadAll} />
       <InvoicesSheet open={invoicesOpen} onClose={() => setInvoicesOpen(false)} onChanged={invoices.reload} />
       <RecurringSheet item={editingRecurring} onClose={() => setEditingRecurring(null)} onSaved={reloadAll} />
     </>
