@@ -7,7 +7,7 @@
  * alguma informação dentro dele está vazia: "Recebemos o seu interesse[ em {interesse}]."
  */
 
-export type MessageGroup = "Leads" | "Agenda" | "Clientes" | "Site";
+export type MessageGroup = "Leads" | "Agenda" | "Clientes" | "Nota fiscal" | "Site";
 
 export type MessageVar = { name: string; label: string; sample: string };
 
@@ -146,6 +146,43 @@ export const MESSAGES: MessageDef[] = [
     ],
   },
   {
+    key: "nota_pedir_cpf",
+    group: "Nota fiscal",
+    title: "Pedir o CPF",
+    where: "Aviso de CPF que falta, ao marcar o pagamento e em Financeiro → Notas fiscais",
+    body: "Oi, {nome}! Aqui é do TSpa 🌿\n\nPara emitirmos a nota fiscal do seu atendimento, pode nos passar seu CPF?",
+    vars: [NOME],
+  },
+  {
+    key: "nota_contador",
+    group: "Nota fiscal",
+    title: "Pedido de notas ao contador",
+    where: "Botão “Enviar ao contador”, em Financeiro → Notas fiscais",
+    body: "Olá! Notas fiscais do TSpa para emitir ({quantidade}):\n\n{lista}\n\nTotal: {total}\nObrigada! 🌿",
+    vars: [
+      { name: "quantidade", label: "quantidade", sample: "2" },
+      {
+        name: "lista",
+        label: "lista de atendimentos",
+        sample:
+          "1. Nome: Ana Souza Lima\nCPF: 123.456.789-09\nEndereço: Rua das Flores, 120, apto 2 · Manaíra · João Pessoa/PB · CEP 58038-000\nServiço: Head Spa Ritual (06/12/2026)\nValor: R$ 230,00\n\n2. Nome: Carla Mendes\nCPF: 987.654.321-00\nEndereço: Av. Epitácio Pessoa, 1500 · Tambauzinho · João Pessoa/PB · CEP 58042-000\nServiço: Massagem Relaxante (06/12/2026)\nValor: R$ 130,00",
+      },
+      { name: "total", label: "total", sample: "R$ 360,00" },
+    ],
+  },
+  {
+    key: "nota_enviar_cliente",
+    group: "Nota fiscal",
+    title: "Enviar a nota para a cliente",
+    where: "Ao registrar a nota emitida, em Financeiro → Notas fiscais",
+    body: "Oi, {nome}! Aqui está a nota fiscal do seu atendimento de {data}[: {link}]\n\nObrigada pela confiança 🌿",
+    vars: [
+      NOME,
+      { name: "data", label: "data do atendimento", sample: "06/12" },
+      { name: "link", label: "link do PDF", sample: "https://…/nota.pdf" },
+    ],
+  },
+  {
     key: "site_whatsapp",
     group: "Site",
     title: "Botão de WhatsApp",
@@ -182,7 +219,7 @@ export const MESSAGES: MessageDef[] = [
   },
 ];
 
-export const MESSAGE_GROUPS: MessageGroup[] = ["Leads", "Agenda", "Clientes", "Site"];
+export const MESSAGE_GROUPS: MessageGroup[] = ["Leads", "Agenda", "Clientes", "Nota fiscal", "Site"];
 
 const byKey = new Map(MESSAGES.map((m) => [m.key, m]));
 

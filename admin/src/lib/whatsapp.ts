@@ -81,3 +81,21 @@ export function giftCardMessage(buyerName: string, g: { description: string; rec
 export function giftExpiringMessage(buyerName: string, recipient: string | null, balance: number, expiresAt: string) {
   return message("vale_presente_vencendo", { nome: firstName(buyerName), para: recipient, saldo: brl(balance), validade: dayMonth(expiresAt) });
 }
+
+// ----- Nota fiscal -----
+
+export function cpfRequestMessage(name: string) {
+  return message("nota_pedir_cpf", { nome: firstName(name) });
+}
+
+export function accountantMessage(items: { line: string; amount: number }[]) {
+  return message("nota_contador", {
+    quantidade: String(items.length),
+    lista: items.map((it, i) => `${i + 1}. ${it.line}`).join("\n\n"),
+    total: brl(items.reduce((sum, it) => sum + it.amount, 0)),
+  });
+}
+
+export function invoiceToClientMessage(name: string, startsAt: string, url: string | null) {
+  return message("nota_enviar_cliente", { nome: firstName(name), data: fmt(startsAt, "dd/MM"), link: url });
+}

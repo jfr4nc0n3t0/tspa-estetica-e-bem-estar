@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { addMonths, addYears, endOfMonth, endOfYear, getYear, setMonth as withMonth, startOfMonth, startOfYear } from "date-fns";
-import { CalendarClock, ChevronLeft, ChevronRight, Plus, Repeat } from "lucide-react";
+import { CalendarClock, ChevronLeft, ChevronRight, FileText, Plus, Repeat } from "lucide-react";
 import { Sheet } from "../components/Sheet";
 import { useConfirm } from "../components/Confirm";
 import { useToast } from "../components/Toast";
 import { Badge, Button, Card, Empty, ErrorBox, Field, Input, PageHeader, SectionTitle, Segmented, Select, Spinner, Stat, Switch, cx } from "../components/ui";
 import { friendlyError } from "../lib/errors";
 import { brl, cap, fmt, toDateInput } from "../lib/format";
+import { useAppData } from "../lib/appData";
 import { useLoad } from "../lib/hooks";
+import { InvoicesSheet, countInvoicesToRequest } from "./InvoicesSheet";
 import { run, supabase } from "../lib/supabase";
 import {
   EXPENSE_CATEGORIES,
@@ -28,6 +30,8 @@ export default function Financeiro() {
   const [editing, setEditing] = useState<Transaction | "new" | "new-recurring" | null>(null);
   const [editingRecurring, setEditingRecurring] = useState<RecurringExpense | null>(null);
   const [receiving, setReceiving] = useState<Appointment | null>(null);
+  const [invoicesOpen, setInvoicesOpen] = useState(false);
+  const { settings } = useAppData();
 
   // Período na tela: o mês escolhido ou o ano inteiro dele
   const from = toDateInput(view === "mes" ? month : startOfYear(month));
@@ -48,6 +52,8 @@ export default function Financeiro() {
     () => run(supabase.from("appointments").select("*, clients(name, whatsapp)").eq("status", "concluido").eq("paid", false).order("starts_at")) as Promise<Appointment[]>,
     [],
   );
+
+  const invoices = useLoad(() => countInvoicesToRequest(settings.invoices_since), [settings.invoices_since]);
 
   const list = tx.data ?? [];
   const income = list.filter((t) => t.kind === "entrada");
@@ -77,6 +83,7 @@ export default function Financeiro() {
     await tx.reload();
     pending.reload();
     recurring.reload();
+    invoices.reload();
   };
 
   // Meses futuros: despesas fixas que ainda vão ser lançadas (só aviso, não entram nos totais)
@@ -179,6 +186,24 @@ export default function Financeiro() {
               </ul>
             </Card>
           )}
+
+          {/* Notas fiscais (pedido ao contador) */}
+          <SectionTitle>Notas fiscais</SectionTitle>
+          <Card>
+            <button type="button" onClick={() => setInvoicesOpen(true)} className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-muted/50">
+              <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium">
+                  {invoices.data && invoices.data.count > 0
+                    ? `${invoices.data.count} atendimento${invoices.data.count > 1 ? "s" : ""} sem nota pedida`
+                    : "Notas em dia"}
+                </span>
+                <span className="block text-sm text-muted-foreground">Pedir ao contador, registrar e enviar à cliente</span>
+              </span>
+              {invoices.data && invoices.data.count > 0 && <span className="font-semibold tabular-nums text-taupe">{brl(invoices.data.total)}</span>}
+              <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+            </button>
+          </Card>
 
           {/* Gráfico por categoria */}
           <SectionTitle>{view === "ano" ? "Por categoria no ano" : "Por categoria"}</SectionTitle>
@@ -309,6 +334,7 @@ export default function Financeiro() {
         onSaved={reloadAll}
       />
       <ReceiveSheet appointment={receiving} onClose={() => setReceiving(null)} onSaved={reloadAll} />
+      <InvoicesSheet open={invoicesOpen} onClose={() => setInvoicesOpen(false)} onChanged={invoices.reload} />
       <RecurringSheet item={editingRecurring} onClose={() => setEditingRecurring(null)} onSaved={reloadAll} />
     </>
   );

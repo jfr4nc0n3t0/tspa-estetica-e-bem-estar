@@ -973,6 +973,37 @@ $$;
 alter table public.clients add column if not exists review_asked_at date;
 alter table public.clients add column if not exists reviewed_at date;
 
+-- Nota fiscal: CPF da cliente, etapa da nota no atendimento, contador
+-- CPF: só os 11 números (o painel mostra com pontos e traço)
+alter table public.clients add column if not exists cpf text;
+alter table public.clients drop constraint if exists clients_cpf_format;
+alter table public.clients add constraint clients_cpf_format check (cpf is null or cpf ~ '^[0-9]{11}$');
+
+-- Endereço (opcional): vai no pedido de nota ao contador
+alter table public.clients add column if not exists address_cep text check (address_cep is null or address_cep ~ '^[0-9]{8}$');
+alter table public.clients add column if not exists address_street text check (address_street is null or char_length(address_street) <= 150);
+alter table public.clients add column if not exists address_number text check (address_number is null or char_length(address_number) <= 20);
+alter table public.clients add column if not exists address_complement text check (address_complement is null or char_length(address_complement) <= 80);
+alter table public.clients add column if not exists address_district text check (address_district is null or char_length(address_district) <= 80);
+alter table public.clients add column if not exists address_city text check (address_city is null or char_length(address_city) <= 80);
+alter table public.clients add column if not exists address_state text check (address_state is null or address_state ~ '^[A-Z]{2}$');
+
+-- Nota fiscal de cada atendimento: vazio = a pedir; pedida (enviada ao contador); emitida (com número)
+alter table public.appointments add column if not exists invoice_status text;
+alter table public.appointments drop constraint if exists appointments_invoice_status;
+alter table public.appointments add constraint appointments_invoice_status check (invoice_status is null or invoice_status in ('pedida', 'emitida'));
+alter table public.appointments add column if not exists invoice_requested_at date;
+alter table public.appointments add column if not exists invoice_number text check (invoice_number is null or char_length(invoice_number) <= 40);
+alter table public.appointments add column if not exists invoice_url text check (invoice_url is null or char_length(invoice_url) <= 500);
+alter table public.appointments add column if not exists invoice_issued_at date;
+create index if not exists appointments_invoice_idx on public.appointments (invoice_status, starts_at) where status = 'concluido' and paid;
+
+-- WhatsApp do contador e a partir de quando o painel acompanha as notas
+-- (atendimentos antes dessa data não entram em "A pedir")
+alter table public.settings add column if not exists accountant_whatsapp text;
+alter table public.settings add column if not exists invoices_since date not null default ((now() at time zone 'America/Sao_Paulo')::date);
+
+
 drop view if exists public.client_overview;
 drop view if exists public.client_list;
 

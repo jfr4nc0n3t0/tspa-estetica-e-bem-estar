@@ -88,3 +88,68 @@ export function phoneKey(value: string | null | undefined) {
 export function nameKey(value: string | null | undefined) {
   return normalize(value ?? "").replace(/\s+/g, " ").trim();
 }
+
+// ----- CPF -----
+
+export function cpfDigits(value: string | null | undefined) {
+  return (value ?? "").replace(/\D/g, "").slice(0, 11);
+}
+
+/** Confere os dois dígitos verificadores (pega erro de digitação) */
+export function isValidCpf(value: string | null | undefined) {
+  const d = cpfDigits(value);
+  if (d.length !== 11 || /^(\d)\1{10}$/.test(d)) return false;
+  const check = (len: number) => {
+    let sum = 0;
+    for (let i = 0; i < len; i++) sum += Number(d[i]) * (len + 1 - i);
+    const rest = (sum * 10) % 11;
+    return rest === 10 ? 0 : rest;
+  };
+  return check(9) === Number(d[9]) && check(10) === Number(d[10]);
+}
+
+/** "12345678900" → "123.456.789-00" (também formata enquanto digita) */
+export function formatCpf(value: string | null | undefined) {
+  const d = cpfDigits(value);
+  return d
+    .replace(/^(\d{3})(\d)/, "$1.$2")
+    .replace(/^(\d{3})\.(\d{3})(\d)/, "$1.$2.$3")
+    .replace(/\.(\d{3})(\d{1,2})$/, ".$1-$2");
+}
+
+/** Parte escondida, para listas: "•••.456.789-••" */
+export function maskCpf(value: string | null | undefined) {
+  const d = cpfDigits(value);
+  if (d.length !== 11) return formatCpf(d);
+  return `•••.${d.slice(3, 6)}.${d.slice(6, 9)}-••`;
+}
+
+// ----- Endereço -----
+
+/** "58038000" → "58038-000" (também formata enquanto digita) */
+export function formatCep(value: string | null | undefined) {
+  const d = (value ?? "").replace(/\D/g, "").slice(0, 8);
+  return d.length > 5 ? `${d.slice(0, 5)}-${d.slice(5)}` : d;
+}
+
+type AddressParts = {
+  address_cep?: string | null;
+  address_street?: string | null;
+  address_number?: string | null;
+  address_complement?: string | null;
+  address_district?: string | null;
+  address_city?: string | null;
+  address_state?: string | null;
+};
+
+/** "Rua das Flores, 120, apto 2 · Manaíra · João Pessoa/PB · CEP 58038-000" (vazio se não tiver nada) */
+export function formatAddress(a: AddressParts) {
+  const street = [a.address_street, a.address_number, a.address_complement].filter(Boolean).join(", ");
+  const city = [a.address_city, a.address_state].filter(Boolean).join("/");
+  const cep = a.address_cep ? `CEP ${formatCep(a.address_cep)}` : "";
+  return [street, a.address_district, city, cep].filter(Boolean).join(" · ");
+}
+
+export function hasFullAddress(a: AddressParts) {
+  return Boolean(a.address_cep && a.address_street && a.address_number && a.address_city && a.address_state);
+}

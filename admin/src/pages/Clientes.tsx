@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { subDays } from "date-fns";
-import { AlertTriangle, Cake, CalendarPlus, Check, Gift, MessageCircle, Package, Plus, Search, SlidersHorizontal, Star } from "lucide-react";
+import { AlertTriangle, Cake, CalendarPlus, Check, Eye, Gift, MessageCircle, Package, Plus, Search, SlidersHorizontal, Star } from "lucide-react";
 import { useLocation } from "wouter";
 import { DataList, type DataColumn } from "../components/DataList";
 import { Pagination } from "../components/Pagination";
@@ -11,7 +11,7 @@ import { useToast } from "../components/Toast";
 import { Badge, Button, Empty, ErrorBox, Field, Input, PageHeader, Segmented, Select, Spinner, Switch, Textarea, cx } from "../components/ui";
 import { useClientDuplicate } from "../lib/clientDuplicate";
 import { friendlyError } from "../lib/errors";
-import { brl, brlRound, fmt, nameKey, normalize, phone, phoneKey, plural, toDateInput } from "../lib/format";
+import { brl, brlRound, cpfDigits, fmt, formatCep, formatCpf, isValidCpf, maskCpf, nameKey, normalize, phone, phoneKey, plural, toDateInput } from "../lib/format";
 import { useLoad } from "../lib/hooks";
 import { run, supabase } from "../lib/supabase";
 import { GIFT_STATE_LABEL, PACKAGE_STATE_LABEL, PAYMENT_LABEL, PRESSURE_LABEL, STATUS_LABEL, type Appointment, type ClientOverview, type ClientRow, type GiftCardUsage, type PackageUsage, type Pressure } from "../lib/types";
@@ -456,6 +456,16 @@ function BirthdayAction({ client: c }: { client: ClientRow }) {
   );
 }
 
+const EMPTY_ADDRESS = {
+  address_cep: "",
+  address_street: "",
+  address_number: "",
+  address_complement: "",
+  address_district: "",
+  address_city: "",
+  address_state: "",
+};
+
 function ClientSheet({
   client,
   open,
@@ -477,6 +487,8 @@ function ClientSheet({
     name: "",
     whatsapp: "",
     birthday: "",
+    cpf: "",
+    ...EMPTY_ADDRESS,
     allergies: "",
     pregnant: false,
     massage_pressure: "" as Pressure | "",
@@ -491,10 +503,16 @@ function ClientSheet({
   const [review, setReview] = useState<{ asked: string | null; done: string | null }>({ asked: null, done: null });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showCpf, setShowCpf] = useState(false);
+  const [cepStatus, setCepStatus] = useState<"idle" | "loading" | "notfound">("idle");
+  const lastCep = useRef("");
 
   useEffect(() => {
     if (!open) return;
     setTab("dados");
+    setShowCpf(false);
+    setCepStatus("idle");
+    lastCep.current = client?.address_cep ?? "";
     setError(null);
     setHistory(null);
     setPackages(null);
@@ -504,6 +522,14 @@ function ClientSheet({
       name: client?.name ?? "",
       whatsapp: client?.whatsapp ?? "",
       birthday: client?.birthday ?? "",
+      cpf: client?.cpf ?? "",
+      address_cep: client?.address_cep ?? "",
+      address_street: client?.address_street ?? "",
+      address_number: client?.address_number ?? "",
+      address_complement: client?.address_complement ?? "",
+      address_district: client?.address_district ?? "",
+      address_city: client?.address_city ?? "",
+      address_state: client?.address_state ?? "",
       allergies: client?.allergies ?? "",
       pregnant: client?.pregnant ?? false,
       massage_pressure: client?.massage_pressure ?? "",
@@ -557,6 +583,29 @@ function ClientSheet({
 
   const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => setForm((f) => ({ ...f, [key]: value }));
 
+  /** CEP com 8 números: busca rua, bairro, cidade e UF (ViaCEP) e preenche */
+  async function lookupCep(value: string) {
+    const cep = value.replace(/\D/g, "");
+    if (cep.length !== 8 || cep === lastCep.current) return;
+    lastCep.current = cep;
+    setCepStatus("loading");
+    try {
+      const res = await fetch(`https://viacep.com.br/ws/${cep}/json/`);
+      const data = (await res.json()) as { erro?: boolean; logradouro?: string; bairro?: string; localidade?: string; uf?: string };
+      if (!res.ok || data.erro) return setCepStatus("notfound");
+      setForm((f) => ({
+        ...f,
+        address_street: data.logradouro || f.address_street,
+        address_district: data.bairro || f.address_district,
+        address_city: data.localidade || f.address_city,
+        address_state: data.uf || f.address_state,
+      }));
+      setCepStatus("idle");
+    } catch {
+      setCepStatus("idle"); // sem internet ou serviço fora: preenche à mão
+    }
+  }
+
   async function save() {
     if (form.name.trim().length < 2) {
       setTab("dados");
@@ -566,12 +615,35 @@ function ClientSheet({
       setTab("dados");
       return setError(duplicate.by === "whatsapp" ? `Já existe uma cliente com esse WhatsApp: ${duplicate.name}.` : `Já existe uma cliente chamada ${duplicate.name}. Se for outra pessoa, inclua o sobrenome.`);
     }
+    if (form.cpf && !isValidCpf(form.cpf)) {
+      setTab("dados");
+      setShowCpf(true);
+      return setError("O CPF não confere. Veja se algum número foi digitado errado.");
+    }
+    const cep = form.address_cep.replace(/\D/g, "");
+    if (cep && cep.length !== 8) {
+      setTab("dados");
+      return setError("O CEP precisa ter 8 números.");
+    }
+    const uf = form.address_state.trim().toUpperCase();
+    if (uf && !/^[A-Z]{2}$/.test(uf)) {
+      setTab("dados");
+      return setError("Estado (UF) com 2 letras, ex.: PB.");
+    }
     setSaving(true);
     setError(null);
     const payload = {
       name: form.name.trim(),
       whatsapp: form.whatsapp.replace(/\D/g, "") || null,
       birthday: form.birthday || null,
+      cpf: cpfDigits(form.cpf) || null,
+      address_cep: cep || null,
+      address_street: form.address_street.trim() || null,
+      address_number: form.address_number.trim() || null,
+      address_complement: form.address_complement.trim() || null,
+      address_district: form.address_district.trim() || null,
+      address_city: form.address_city.trim() || null,
+      address_state: uf || null,
       allergies: form.allergies.trim() || null,
       pregnant: form.pregnant,
       massage_pressure: form.massage_pressure || null,
@@ -701,8 +773,8 @@ function ClientSheet({
 
       {tab === "dados" && (
         <div className="space-y-4">
-          <Field label="Nome">
-            <Input value={form.name} onChange={(e) => set("name", e.target.value)} />
+          <Field label="Nome" hint="Nome completo: é o que vai na nota fiscal.">
+            <Input value={form.name} onChange={(e) => set("name", e.target.value)} autoComplete="name" />
           </Field>
           <div className="grid grid-cols-2 gap-3">
             <Field label="WhatsApp" hint={form.whatsapp && phone(form.whatsapp)}>
@@ -712,6 +784,85 @@ function ClientSheet({
               <Input type="date" value={form.birthday} onChange={(e) => set("birthday", e.target.value)} />
             </Field>
           </div>
+          <Field
+            label="CPF (para nota fiscal)"
+            hint={
+              form.cpf.length > 0 && form.cpf.length < 11 ? (
+                <span className="text-ochre">Faltam números.</span>
+              ) : form.cpf.length === 11 && !isValidCpf(form.cpf) ? (
+                <span className="text-ochre">O CPF não confere. Veja se algum número foi digitado errado.</span>
+              ) : undefined
+            }
+          >
+            {client?.cpf && !showCpf && form.cpf === client.cpf ? (
+              // Já salvo: aparece com parte escondida (LGPD); tocar mostra para conferir ou corrigir
+              <button
+                type="button"
+                onClick={() => setShowCpf(true)}
+                aria-label="Mostrar o CPF"
+                className="flex h-11 w-full items-center justify-between rounded-xl border border-input bg-card px-3.5 text-left tabular-nums"
+              >
+                {maskCpf(client.cpf)}
+                <Eye className="h-4 w-4 text-muted-foreground" />
+              </button>
+            ) : (
+              <Input
+                inputMode="numeric"
+                autoComplete="off"
+                value={formatCpf(form.cpf)}
+                onChange={(e) => set("cpf", cpfDigits(e.target.value))}
+                placeholder="000.000.000-00"
+                className="tabular-nums"
+              />
+            )}
+          </Field>
+          <fieldset className="space-y-3 rounded-xl border border-border/80 px-3.5 pb-3.5 pt-2">
+            <legend className="px-1 text-sm font-medium text-foreground/80">
+              Endereço <span className="font-normal text-muted-foreground">· opcional, para a nota</span>
+            </legend>
+            <Field
+              label="CEP"
+              hint={
+                cepStatus === "loading" ? "Buscando o endereço…" : cepStatus === "notfound" ? <span className="text-ochre">CEP não encontrado. Confira ou preencha à mão.</span> : "Com o CEP, rua, bairro e cidade vêm sozinhos."
+              }
+            >
+              <Input
+                inputMode="numeric"
+                autoComplete="postal-code"
+                value={formatCep(form.address_cep)}
+                onChange={(e) => {
+                  const v = e.target.value.replace(/\D/g, "").slice(0, 8);
+                  set("address_cep", v);
+                  if (cepStatus === "notfound") setCepStatus("idle");
+                  lookupCep(v);
+                }}
+                placeholder="00000-000"
+                className="max-w-[10rem] tabular-nums"
+              />
+            </Field>
+            <Field label="Rua">
+              <Input autoComplete="address-line1" value={form.address_street} onChange={(e) => set("address_street", e.target.value)} maxLength={150} />
+            </Field>
+            <div className="grid grid-cols-[6rem_1fr] gap-3">
+              <Field label="Número">
+                <Input value={form.address_number} onChange={(e) => set("address_number", e.target.value)} maxLength={20} />
+              </Field>
+              <Field label="Complemento">
+                <Input value={form.address_complement} onChange={(e) => set("address_complement", e.target.value)} maxLength={80} placeholder="Apto, bloco…" />
+              </Field>
+            </div>
+            <Field label="Bairro">
+              <Input value={form.address_district} onChange={(e) => set("address_district", e.target.value)} maxLength={80} />
+            </Field>
+            <div className="grid grid-cols-[1fr_4.5rem] gap-3">
+              <Field label="Cidade">
+                <Input value={form.address_city} onChange={(e) => set("address_city", e.target.value)} maxLength={80} />
+              </Field>
+              <Field label="UF">
+                <Input value={form.address_state} onChange={(e) => set("address_state", e.target.value.toUpperCase().slice(0, 2))} maxLength={2} placeholder="PB" />
+              </Field>
+            </div>
+          </fieldset>
           {duplicate && (
             <div className="flex items-start gap-2.5 rounded-xl bg-ochre/10 px-3.5 py-3 text-sm text-foreground" role="status">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-ochre" />
@@ -815,6 +966,11 @@ function ClientSheet({
                   <p className={cx("text-xs", a.status === "concluido" ? "text-primary" : "text-muted-foreground")}>
                     {STATUS_LABEL[a.status]}{a.paid ? " · pago" : ""}
                   </p>
+                  {a.invoice_status && (
+                    <p className="text-xs text-muted-foreground">
+                      {a.invoice_status === "emitida" ? `Nota${a.invoice_number ? ` nº ${a.invoice_number}` : " emitida"}` : "Nota pedida"}
+                    </p>
+                  )}
                 </div>
               </li>
             ))}

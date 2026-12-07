@@ -7,7 +7,7 @@ import { useConfirm } from "../components/Confirm";
 import { useToast } from "../components/Toast";
 import { useAppData } from "../lib/appData";
 import { friendlyError } from "../lib/errors";
-import { brl, durationBetween, fmt, nameKey, normalize, phone, phoneKey, toDateInput } from "../lib/format";
+import { brl, cpfDigits, durationBetween, fmt, formatCpf, isValidCpf, nameKey, normalize, phone, phoneKey, toDateInput } from "../lib/format";
 import { buildRange, findConflict, slotTimes } from "../lib/slots";
 import { run, supabase } from "../lib/supabase";
 import {
@@ -24,13 +24,13 @@ import {
   comboTotal,
   comboPrices,
 } from "../lib/types";
-import { afterVisitMessage, confirmationMessage, reviewMessage, waLink } from "../lib/whatsapp";
+import { afterVisitMessage, confirmationMessage, cpfRequestMessage, reviewMessage, waLink } from "../lib/whatsapp";
 
 export type AppointmentDefaults = { date?: string; time?: string; room?: 1 | 2; clientId?: string; leadId?: string };
 
 type LeadInfo = { id: string; name: string; whatsapp: string; interest: string | null; client_id: string | null };
 
-type ClientOption = Pick<Client, "id" | "name" | "whatsapp" | "allergies" | "pregnant" | "massage_pressure" | "preferences" | "review_asked_at" | "reviewed_at">;
+type ClientOption = Pick<Client, "id" | "name" | "whatsapp" | "allergies" | "pregnant" | "massage_pressure" | "preferences" | "review_asked_at" | "reviewed_at" | "cpf">;
 
 export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults }: {
   open: boolean;
@@ -52,6 +52,8 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
   const [clientQuery, setClientQuery] = useState("");
   const [newName, setNewName] = useState("");
   const [newWhatsapp, setNewWhatsapp] = useState("");
+  /** CPF para a nota fiscal, quando a cliente ainda não tem (aparece ao marcar como pago) */
+  const [cpf, setCpf] = useState("");
   const [serviceIds, setServiceIds] = useState<string[]>([]);
   const [professionalId, setProfessionalId] = useState("");
   const [servicesTouched, setServicesTouched] = useState(false);
@@ -127,6 +129,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
       setGiftAmount("");
       setNotes("");
     }
+    setCpf("");
     setLead(null);
     setPickingGift(false);
     // Vales com saldo (e o deste atendimento, mesmo que já usado/vencido)
@@ -135,7 +138,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
       .catch(() => setGiftCards([]));
     const leadId = !appointment ? defaults?.leadId : undefined;
     Promise.all([
-      run(supabase.from("clients").select("id, name, whatsapp, allergies, pregnant, massage_pressure, preferences, review_asked_at, reviewed_at").order("name")),
+      run(supabase.from("clients").select("id, name, whatsapp, allergies, pregnant, massage_pressure, preferences, review_asked_at, reviewed_at, cpf").order("name")),
       leadId ? run(supabase.from("leads").select("id, name, whatsapp, interest, client_id").eq("id", leadId).maybeSingle()) : null,
     ])
       .then(([rows, leadRow]) => {
@@ -276,6 +279,13 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
   const giftNum = usingGift ? Math.min(Number(giftAmount.replace(",", ".")) || 0, priceNum) : 0;
   const dueNow = Math.max(0, priceNum - giftNum);
   const giftCoversAll = Boolean(usingGift) && giftNum > 0 && dueNow === 0;
+
+  // Nota fiscal: concluído e pago, mas a cliente não tem CPF no cadastro
+  const askCpf =
+    status === "concluido" &&
+    (Boolean(usingPackage) || giftCoversAll || paid) &&
+    (clientMode === "new" ? newName.trim().length >= 2 : Boolean(selectedClient) && !selectedClient?.cpf);
+  const cpfWhatsapp = clientMode === "new" ? newWhatsapp.replace(/\D/g, "") : selectedClient?.whatsapp;
   // Vales que servem: com saldo e válidos na data. Os do nome da cliente aparecem primeiro.
   const giftOptions = useMemo(() => {
     const who = nameKey(clientMode === "existing" ? selectedClient?.name ?? "" : newName);
@@ -338,6 +348,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     }
     if (!usingPackage && !giftCoversAll && paid && !payment) return setError("Escolha a forma de pagamento para marcar como pago.");
     if (paid && paidAt > today) return setError("A data do pagamento não pode ser no futuro.");
+    if (askCpf && cpf && !isValidCpf(cpf)) return setError("O CPF não confere. Veja se algum número foi digitado errado.");
 
     const range = buildRange(date, time, durationMin);
 
@@ -368,7 +379,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
         const created = await run(
           supabase
             .from("clients")
-            .insert({ name: newName.trim(), whatsapp: newWhatsapp.replace(/\D/g, "") || null })
+            .insert({ name: newName.trim(), whatsapp: newWhatsapp.replace(/\D/g, "") || null, cpf: askCpf && cpf ? cpf : null })
             .select("id")
             .single(),
         );
@@ -400,6 +411,13 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
 
       if (appointment) await run(supabase.from("appointments").update(payload).eq("id", appointment.id));
       else await run(supabase.from("appointments").insert(payload));
+
+      // CPF digitado aqui vai para o cadastro da cliente (para as próximas notas)
+      if (askCpf && cpf && clientMode === "existing" && finalClientId) {
+        const { error: cpfError } = await supabase.from("clients").update({ cpf }).eq("id", finalClientId);
+        if (cpfError) toast("Atendimento salvo, mas não consegui guardar o CPF. Coloque na ficha da cliente.", "error");
+        else setClients((list) => list.map((c) => (c.id === finalClientId ? { ...c, cpf } : c)));
+      }
 
       // Só agora, com o agendamento salvo, o lead vira "Agendou"
       if (lead && !appointment) {
@@ -777,6 +795,37 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
             )}
           </div>
           </>
+        )}
+
+        {askCpf && (
+          <div className="space-y-2.5 rounded-xl bg-ochre/10 px-3.5 py-3" role="status">
+            <p className="text-sm">
+              {clientMode === "new" ? "A nova cliente" : <strong>{selectedClient?.name}</strong>} não tem CPF no cadastro. Sem ele, a nota fiscal deste
+              atendimento não pode ser pedida.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                inputMode="numeric"
+                autoComplete="off"
+                value={formatCpf(cpf)}
+                onChange={(e) => setCpf(cpfDigits(e.target.value))}
+                placeholder="CPF: 000.000.000-00"
+                aria-label="CPF da cliente"
+                className="h-10 min-w-0 flex-1 basis-40 tabular-nums"
+              />
+              {cpfWhatsapp && (
+                <a
+                  href={waLink(cpfWhatsapp, cpfRequestMessage(clientMode === "new" ? newName : selectedClient?.name ?? ""))}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-10 items-center gap-1.5 rounded-full bg-primary px-3.5 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+                >
+                  <MessageCircle className="h-4 w-4" /> Pedir no WhatsApp
+                </a>
+              )}
+            </div>
+            {cpf.length === 11 && !isValidCpf(cpf) && <p className="text-xs text-ochre">O CPF não confere. Veja se algum número foi digitado errado.</p>}
+          </div>
         )}
 
         <Field label="Observações">

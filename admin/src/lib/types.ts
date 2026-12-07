@@ -14,6 +14,9 @@ export type Settings = {
   notify_before_min: number;
   /** Meta de atendimentos concluídos por mês (Análises) */
   monthly_goal: number;
+  /** Nota fiscal: WhatsApp do contador e a partir de quando o painel acompanha as notas */
+  accountant_whatsapp: string | null;
+  invoices_since: string | null; // "2026-12-07"
 };
 
 export type Service = {
@@ -49,6 +52,19 @@ export type Client = {
   /** Avaliação no Google: quando pedimos e quando ela avaliou (marcado à mão) */
   review_asked_at: string | null;
   reviewed_at: string | null;
+  /** Só os 11 números; o painel mostra 123.456.789-00 */
+  cpf: string | null;
+} & ClientAddress;
+
+/** Endereço (opcional), para a nota fiscal. CEP só com os 8 números. */
+export type ClientAddress = {
+  address_cep: string | null;
+  address_street: string | null;
+  address_number: string | null;
+  address_complement: string | null;
+  address_district: string | null;
+  address_city: string | null;
+  address_state: string | null;
 };
 
 export type ClientStats = {
@@ -110,6 +126,12 @@ export type Appointment = {
   package_id: string | null; // sessão de um pacote (já pago na venda)
   gift_card_id: string | null; // pago (todo ou em parte) com um vale-presente
   gift_amount: number; // quanto do valor saiu do vale
+  /** Nota fiscal: vazio = a pedir; pedida ao contador; emitida (com número) */
+  invoice_status: InvoiceStatus | null;
+  invoice_requested_at: string | null;
+  invoice_number: string | null;
+  invoice_url: string | null;
+  invoice_issued_at: string | null;
   notes: string | null;
   is_sample: boolean;
   clients?: { name: string; whatsapp: string | null } | null;
@@ -308,3 +330,5 @@ export function comboPrices<T extends Priced>(list: T[]): number[] {
 export function comboTotal(list: Priced[]) {
   return comboPrices(list).reduce((sum, p) => sum + p, 0);
 }
+
+export type InvoiceStatus = "pedida" | "emitida";
