@@ -99,3 +99,24 @@ export function accountantMessage(items: { line: string; amount: number }[]) {
 export function invoiceToClientMessage(name: string, startsAt: string, url: string | null) {
   return message("nota_enviar_cliente", { nome: firstName(name), data: fmt(startsAt, "dd/MM"), link: url });
 }
+
+/** Nota do mês: serviços agrupados (mesmo serviço e valor) com quantidade e total */
+export function monthInvoiceMessage(monthStart: string, company: string, items: { service: string; price: number }[]) {
+  const groups = new Map<string, { service: string; price: number; qty: number }>();
+  for (const it of items) {
+    const key = `${it.service}|${it.price}`;
+    const g = groups.get(key) ?? { service: it.service, price: it.price, qty: 0 };
+    g.qty += 1;
+    groups.set(key, g);
+  }
+  const lines = [...groups.values()]
+    .sort((a, b) => b.qty * b.price - a.qty * a.price)
+    .map((g) => (g.qty > 1 ? `• ${g.service}: ${g.qty} × ${brl(g.price)} = ${brl(g.qty * g.price)}` : `• ${g.service}: ${brl(g.price)}`));
+  return message("nota_mes", {
+    mes: fmt(`${monthStart}T00:00:00`, "MMMM/yyyy"),
+    empresa: company,
+    servicos: lines.join("\n"),
+    total: brl(items.reduce((s, it) => s + it.price, 0)),
+    quantidade: String(items.length),
+  });
+}

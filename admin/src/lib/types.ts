@@ -17,6 +17,8 @@ export type Settings = {
   /** Nota fiscal: WhatsApp do contador e a partir de quando o painel acompanha as notas */
   accountant_whatsapp: string | null;
   invoices_since: string | null; // "2026-12-07"
+  /** Em nome de quem sai a nota do mês */
+  month_invoice_name: string;
 };
 
 export type Service = {
@@ -132,6 +134,7 @@ export type Appointment = {
   invoice_number: string | null;
   invoice_url: string | null;
   invoice_issued_at: string | null;
+  invoice_month: string | null; // nota do mês em que entrou ("2026-11-01")
   notes: string | null;
   is_sample: boolean;
   clients?: { name: string; whatsapp: string | null } | null;
@@ -331,4 +334,17 @@ export function comboTotal(list: Priced[]) {
   return comboPrices(list).reduce((sum, p) => sum + p, 0);
 }
 
-export type InvoiceStatus = "pedida" | "emitida";
+/** pedida/emitida: nota individual; mes: entrou na nota do mês (no nome da empresa) */
+export type InvoiceStatus = "pedida" | "emitida" | "mes";
+
+/** Nota do mês: um registro por mês fechado */
+export type InvoiceMonth = {
+  month: string; // "2026-11-01"
+  status: "pedida" | "emitida";
+  requested_at: string;
+  invoice_number: string | null;
+  invoice_url: string | null;
+  issued_at: string | null;
+  total: number;
+  appointments: number;
+};

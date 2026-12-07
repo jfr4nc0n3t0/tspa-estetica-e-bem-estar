@@ -171,6 +171,24 @@ export const MESSAGES: MessageDef[] = [
     ],
   },
   {
+    key: "nota_mes",
+    group: "Nota fiscal",
+    title: "Nota do mês ao contador",
+    where: "Fechamento do mês, em Financeiro → Notas fiscais (atendimentos sem nota individual)",
+    body: "Olá! Nota do mês de {mes}, no nome de {empresa}:\n\n{servicos}\n\nTotal: {total} ({quantidade} atendimentos)\nObrigada! 🌿",
+    vars: [
+      { name: "mes", label: "mês", sample: "novembro/2026" },
+      { name: "empresa", label: "nome na nota", sample: "Thauany (TSpa)" },
+      {
+        name: "servicos",
+        label: "serviços e valores",
+        sample: "• Head Spa Ritual: 5 × R$ 230,00 = R$ 1.150,00\n• Massagem Relaxante: 3 × R$ 130,00 = R$ 390,00\n• Ritual dos Pés: R$ 55,00",
+      },
+      { name: "total", label: "total", sample: "R$ 1.595,00" },
+      { name: "quantidade", label: "quantidade", sample: "9" },
+    ],
+  },
+  {
     key: "nota_enviar_cliente",
     group: "Nota fiscal",
     title: "Enviar a nota para a cliente",

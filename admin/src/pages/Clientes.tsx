@@ -456,6 +456,9 @@ function BirthdayAction({ client: c }: { client: ClientRow }) {
   );
 }
 
+/** Atendimento no histórico da cliente (com o número da nota do mês, se entrou nela) */
+type HistoryRow = Appointment & { invoice_months?: { invoice_number: string | null } | null };
+
 const EMPTY_ADDRESS = {
   address_cep: "",
   address_street: "",
@@ -495,7 +498,7 @@ function ClientSheet({
     preferences: "",
     notes: "",
   });
-  const [history, setHistory] = useState<Appointment[] | null>(null);
+  const [history, setHistory] = useState<HistoryRow[] | null>(null);
   const [packages, setPackages] = useState<PackageUsage[] | null>(null);
   const [editingPackage, setEditingPackage] = useState<PackageUsage | "new" | null>(null);
   const [gifts, setGifts] = useState<GiftCardUsage[] | null>(null);
@@ -537,8 +540,8 @@ function ClientSheet({
       notes: client?.notes ?? "",
     });
     if (client) {
-      run(supabase.from("appointments").select("*").eq("client_id", client.id).order("starts_at", { ascending: false }))
-        .then((rows) => setHistory(rows as Appointment[]))
+      run(supabase.from("appointments").select("*, invoice_months(invoice_number)").eq("client_id", client.id).order("starts_at", { ascending: false }))
+        .then((rows) => setHistory(rows as HistoryRow[]))
         .catch((err) => setError(friendlyError(err)));
       loadPackages(client.id)
         .catch((err) => setError(friendlyError(err)));
@@ -954,6 +957,12 @@ function ClientSheet({
         ) : history.length === 0 ? (
           <p className="py-6 text-center text-sm text-muted-foreground">Nenhum agendamento ainda.</p>
         ) : (
+          <>
+          {history.some((a) => a.invoice_status === "mes") && (
+            <p className="mb-3 rounded-xl bg-ochre/10 px-3.5 py-3 text-sm">
+              Atendimentos marcados “Na nota do mês” já entraram na nota da empresa. Se ela pedir nota individual de algum deles, combine com o contador antes.
+            </p>
+          )}
           <ul className="divide-y divide-border/70 rounded-2xl border border-border/80">
             {history.map((a) => (
               <li key={a.id} className="flex items-center justify-between gap-3 px-4 py-3">
@@ -968,13 +977,18 @@ function ClientSheet({
                   </p>
                   {a.invoice_status && (
                     <p className="text-xs text-muted-foreground">
-                      {a.invoice_status === "emitida" ? `Nota${a.invoice_number ? ` nº ${a.invoice_number}` : " emitida"}` : "Nota pedida"}
+                      {a.invoice_status === "mes"
+                        ? `Na nota do mês de ${fmt(a.starts_at, "MMMM")}${a.invoice_months?.invoice_number ? ` · nº ${a.invoice_months.invoice_number}` : ""}`
+                        : a.invoice_status === "emitida"
+                          ? `Nota${a.invoice_number ? ` nº ${a.invoice_number}` : " emitida"}`
+                          : "Nota pedida"}
                     </p>
                   )}
                 </div>
               </li>
             ))}
           </ul>
+          </>
         )
       )}
 
