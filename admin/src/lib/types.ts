@@ -21,6 +21,8 @@ export type Service = {
   name: string;
   duration_min: number;
   price: number;
+  /** Preço quando entra junto com outro serviço (ex.: Ritual dos Pés: 35). Vazio: preço normal. */
+  addon_price: number | null;
   needs_professional: boolean;
   active: boolean;
   is_sample: boolean;
@@ -285,3 +287,24 @@ export const INCOME_CATEGORIES = ["Atendimentos", "Pacotes", "Vale-presente", "P
 
 /** Status que ocupam o horário (cancelado e faltou liberam). */
 export const ACTIVE_STATUSES: Status[] = ["agendado", "confirmado", "concluido"];
+
+type Priced = Pick<Service, "price" | "addon_price">;
+
+/**
+ * Preço de cada serviço dentro de uma combinação: quem tem preço de adicional
+ * (ex.: Ritual dos Pés) cobra esse valor quando vem junto com outro serviço.
+ * Se todos forem adicionais, o primeiro fica com o preço cheio.
+ */
+export function comboPrices<T extends Priced>(list: T[]): number[] {
+  const isAddon = (s: Priced) => s.addon_price != null;
+  const hasMain = list.some((s) => !isAddon(s));
+  return list.map((s, i) => {
+    if (!isAddon(s) || list.length < 2) return Number(s.price);
+    if (!hasMain && i === 0) return Number(s.price);
+    return Number(s.addon_price);
+  });
+}
+
+export function comboTotal(list: Priced[]) {
+  return comboPrices(list).reduce((sum, p) => sum + p, 0);
+}

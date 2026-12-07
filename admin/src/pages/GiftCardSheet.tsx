@@ -9,7 +9,7 @@ import { friendlyError } from "../lib/errors";
 import { X } from "lucide-react";
 import { brl, fmt, nameKey, normalize, phone, phoneKey, toDateInput } from "../lib/format";
 import { run, supabase } from "../lib/supabase";
-import { GIFT_VALID_DAYS, PAYMENT_LABEL, type GiftCard, type GiftCardUsage } from "../lib/types";
+import { GIFT_VALID_DAYS, PAYMENT_LABEL, comboPrices, comboTotal, type GiftCard, type GiftCardUsage } from "../lib/types";
 
 type Method = GiftCard["payment_method"];
 const METHODS: Method[] = ["pix", "credito", "debito", "dinheiro"];
@@ -120,7 +120,7 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId, buyerName, gift
     setPicked(next);
     const chosen = next.map((x) => services.find((s) => s.id === x)).filter((s) => s !== undefined);
     setDescription(chosen.map((s) => s.name).join(" + "));
-    if (!amountTouched) setAmount(chosen.length ? String(chosen.reduce((sum, s) => sum + Number(s.price), 0)) : "");
+    if (!amountTouched) setAmount(chosen.length ? String(comboTotal(chosen)) : "");
   }
 
   async function save() {
@@ -327,13 +327,16 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId, buyerName, gift
                     )}
                   >
                     {s.name} <span className={on ? "text-primary-foreground/75" : "text-muted-foreground"}>· {brl(s.price)}</span>
+                    {s.addon_price != null && (
+                      <span className={on ? "text-primary-foreground/75" : "text-muted-foreground"}> ({brl(s.addon_price)} junto)</span>
+                    )}
                   </button>
                 );
               })}
             </div>
             {pickedServices.length > 1 && (
               <p className="mt-2 text-xs text-muted-foreground">
-                Soma: {pickedServices.map((s) => brl(s.price)).join(" + ")} = {brl(pickedServices.reduce((sum, s) => sum + Number(s.price), 0))}
+                Soma: {comboPrices(pickedServices).map((p) => brl(p)).join(" + ")} = {brl(comboTotal(pickedServices))}
               </p>
             )}
           </div>

@@ -111,7 +111,14 @@ export default function Mais() {
                 )}
               </p>
             </div>
-            {Number(s.price) === 0 ? <Badge className="bg-taupe/10 text-taupe">definir preço</Badge> : <span className="tabular-nums">{brl(s.price)}</span>}
+            {Number(s.price) === 0 ? (
+              <Badge className="bg-taupe/10 text-taupe">definir preço</Badge>
+            ) : (
+              <span className="text-right tabular-nums">
+                {brl(s.price)}
+                {s.addon_price != null && <span className="block text-xs text-muted-foreground">{brl(s.addon_price)} junto</span>}
+              </span>
+            )}
           </button>
         ))}
       </Card>
@@ -271,7 +278,7 @@ export default function Mais() {
 function ServiceSheet({ service, open, onClose, onSaved }: { service: Service | null; open: boolean; onClose: () => void; onSaved: () => Promise<void> }) {
   const toast = useToast();
   const confirm = useConfirm();
-  const [form, setForm] = useState({ name: "", duration_min: "60", price: "", needs_professional: true, active: true });
+  const [form, setForm] = useState({ name: "", duration_min: "60", price: "", addon_price: "", needs_professional: true, active: true });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -282,6 +289,7 @@ function ServiceSheet({ service, open, onClose, onSaved }: { service: Service | 
       name: service?.name ?? "",
       duration_min: String(service?.duration_min ?? 60),
       price: service ? String(service.price) : "",
+      addon_price: service?.addon_price != null ? String(service.addon_price) : "",
       needs_professional: service?.needs_professional ?? true,
       active: service?.active ?? true,
     });
@@ -295,9 +303,12 @@ function ServiceSheet({ service, open, onClose, onSaved }: { service: Service | 
     if (form.name.trim().length < 2) return setError("Digite o nome do serviço.");
     if (!duration || duration < 10 || duration > 480) return setError("Duração entre 10 e 480 minutos.");
     if (Number.isNaN(price) || price < 0) return setError("Preço inválido.");
+    const addonText = form.addon_price.trim().replace(",", ".");
+    const addon_price = addonText ? Number(addonText) : null;
+    if (addon_price !== null && (Number.isNaN(addon_price) || addon_price < 0)) return setError("Preço junto com outro inválido.");
     setSaving(true);
     setError(null);
-    const payload = { name: form.name.trim(), duration_min: duration, price, needs_professional: form.needs_professional, active: form.active };
+    const payload = { name: form.name.trim(), duration_min: duration, price, addon_price, needs_professional: form.needs_professional, active: form.active };
     try {
       if (service) await run(supabase.from("services").update(payload).eq("id", service.id));
       else await run(supabase.from("services").insert(payload));
@@ -355,6 +366,9 @@ function ServiceSheet({ service, open, onClose, onSaved }: { service: Service | 
             <Input inputMode="decimal" value={form.price} onChange={(e) => set("price", e.target.value)} placeholder="0,00" />
           </Field>
         </div>
+        <Field label="Preço junto com outro serviço (R$)" hint="Opcional. Ex.: Ritual dos Pés sai por 35 quando entra junto de outro cuidado. Vazio: cobra o preço normal.">
+          <Input inputMode="decimal" value={form.addon_price} onChange={(e) => set("addon_price", e.target.value)} placeholder="Igual ao preço" />
+        </Field>
         <div className="space-y-3 rounded-xl bg-muted/60 px-4 py-3">
           <Switch
             checked={form.needs_professional}

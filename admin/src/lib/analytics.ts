@@ -1,7 +1,7 @@
 import { addDays, addMonths, addYears, format, getDay, isBefore, parseISO, startOfMonth, startOfYear } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { run, supabase } from "./supabase";
-import type { LeadSource, Service, Status } from "./types";
+import { comboPrices, type LeadSource, type Service, type Status } from "./types";
 
 /**
  * Tela Análises: tudo é calculado aqui, a partir do que o painel já guarda.
@@ -183,8 +183,9 @@ export type Kpis = Pick<Analytics, "concluded" | "revenue" | "ticket" | "newClie
 function servicesOf(serviceIds: string[] | null, fallback: string, catalog: Map<string, Service>) {
   const found = (serviceIds ?? []).map((id) => catalog.get(id)).filter((s): s is Service => !!s);
   if (!found.length) return [{ name: fallback || "Sem serviço", weight: 1 }];
-  const total = found.reduce((s, x) => s + Number(x.price), 0);
-  return found.map((s) => ({ name: s.name, weight: total > 0 ? Number(s.price) / total : 1 / found.length }));
+  const prices = comboPrices(found);
+  const total = prices.reduce((s, p) => s + p, 0);
+  return found.map((s, i) => ({ name: s.name, weight: total > 0 ? prices[i] / total : 1 / found.length }));
 }
 
 function rank(map: Map<string, Ranked>, by: "count" | "amount") {

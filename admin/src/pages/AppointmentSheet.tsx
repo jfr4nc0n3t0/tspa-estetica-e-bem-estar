@@ -21,6 +21,8 @@ import {
   type Status,
   type PackageUsage,
   type GiftCardUsage,
+  comboTotal,
+  comboPrices,
 } from "../lib/types";
 import { afterVisitMessage, confirmationMessage, reviewMessage, waLink } from "../lib/whatsapp";
 
@@ -177,6 +179,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     if (reviewError) setError(friendlyError(reviewError));
   }
   const selectedServices = serviceIds.map((id) => services.find((s) => s.id === id)).filter((s): s is Service => Boolean(s));
+  const selectedPrices = comboPrices(selectedServices);
   const serviceOptions = services.filter((s) => s.active && !serviceIds.includes(s.id));
   // Atendimento antigo cujo serviço foi apagado do cadastro: mantém nome e duração que já tinha
   const keepsOldServices = Boolean(appointment) && !servicesTouched && selectedServices.length === 0;
@@ -260,7 +263,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
       setPaid(false);
       setPaidAt("");
       setPayment("");
-      setPrice(String(selectedServices.reduce((sum, s) => sum + Number(s.price), 0)));
+      setPrice(String(comboTotal(selectedServices)));
     }
   }
 
@@ -312,7 +315,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     setServicesTouched(true);
     const list = ids.map((id) => services.find((s) => s.id === id)).filter((s): s is Service => Boolean(s));
     setDurationMin(list.reduce((sum, s) => sum + s.duration_min, 0) || 60);
-    setPrice(String(list.reduce((sum, s) => sum + Number(s.price), 0)));
+    setPrice(String(comboTotal(list)));
   }
 
   async function save() {
@@ -577,12 +580,13 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
           <span className="mb-1.5 block text-sm font-medium text-foreground/80">Serviços</span>
           {selectedServices.length > 0 && (
             <ul className="mb-2 divide-y divide-border/70 rounded-xl border border-input bg-card">
-              {selectedServices.map((s) => (
+              {selectedServices.map((s, i) => (
                 <li key={s.id} className="flex items-center gap-3 px-3.5 py-2.5">
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-medium">{s.name}</p>
                     <p className="text-xs text-muted-foreground">
-                      {s.duration_min} min · {brl(s.price)}
+                      {s.duration_min} min · {brl(selectedPrices[i])}
+                      {selectedPrices[i] !== Number(s.price) && " (junto com outro)"}
                       {!s.needs_professional && " · sem profissional"}
                     </p>
                   </div>
@@ -615,7 +619,8 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
                 <option value="">Adicionar serviço</option>
                 {serviceOptions.map((s) => (
                   <option key={s.id} value={s.id}>
-                    {s.name} · {s.duration_min} min · {brl(s.price)}
+                    {s.name} · {s.duration_min} min · {brl(s.addon_price != null ? s.addon_price : s.price)}
+                    {s.addon_price != null && " (junto com outro)"}
                   </option>
                 ))}
               </select>
@@ -632,7 +637,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
           )}
           {selectedServices.length > 1 && (
             <p className="mt-1.5 text-sm font-medium text-primary">
-              Total: {durationMin} min · {brl(selectedServices.reduce((sum, s) => sum + Number(s.price), 0))}
+              Total: {durationMin} min · {brl(comboTotal(selectedServices))}
             </p>
           )}
           {selectedServices.length > 1 && needsProfessional && selectedServices.some((s) => !s.needs_professional) && (

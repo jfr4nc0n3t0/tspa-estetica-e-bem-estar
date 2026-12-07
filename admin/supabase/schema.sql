@@ -60,6 +60,11 @@ create table if not exists public.services (
   created_at timestamptz not null default now()
 );
 
+-- Preço de adicional: quanto custa quando entra junto com outro serviço
+-- (ex.: Ritual dos Pés sozinho R$ 55, junto de qualquer outro R$ 35). Vazio: preço normal.
+alter table public.services
+  add column if not exists addon_price numeric(10,2) check (addon_price is null or addon_price >= 0);
+
 -- Serviços do site (preço zerado: ajuste no painel, em Mais → Serviços).
 insert into public.services (name, duration_min, needs_professional)
 select v.name, v.duration_min, true
@@ -80,6 +85,8 @@ from (values
   ('Ritual TSpa', 150)
 ) as v(name, duration_min)
 where not exists (select 1 from public.services);
+
+update public.services set addon_price = 35 where name = 'Ritual dos Pés' and addon_price is null;
 
 -- ---------------------------------------------------------------------
 -- 4. Clientes (a anamnese é dado de saúde: protegido pela LGPD)
