@@ -134,6 +134,8 @@ export default function Agenda() {
     .reduce((sum, a) => sum + durationBetween(a.starts_at, a.ends_at), 0);
   const occupancy = openMinutes > 0 ? Math.round((professionalMinutes / openMinutes) * 100) : 0;
   const expected = active.reduce((sum, a) => sum + Number(a.price), 0);
+  // Parte que já entrou no caixa antes (venda do vale ou do pacote): não é dinheiro a receber
+  const prepaid = active.reduce((sum, a) => sum + (a.package_id ? Number(a.price) : Math.min(Number(a.gift_amount ?? 0), Number(a.price))), 0);
 
   const week = useMemo(
     () =>
@@ -253,7 +255,13 @@ export default function Agenda() {
       {/* Indicadores do período */}
       <div className="mt-4 grid grid-cols-3 gap-2 md:gap-3">
         <Stat label="Atendimentos" value={active.length} />
-        <Stat label="Previsto" value={brlRound(expected)} />
+        <Stat label="Previsto" value={brlRound(expected)} hint={
+            prepaid > 0 ? (
+              <span title="Já entrou no caixa na venda do vale ou do pacote">
+                {brlRound(prepaid)} já pagos<span className="hidden sm:inline"> em vale/pacote</span>
+              </span>
+            ) : undefined
+          } />
         <Stat label="Ocupação" value={`${occupancy}%`} hint={activeProfessionals > 1 ? "da equipe" : "da profissional"} />
       </div>
 
