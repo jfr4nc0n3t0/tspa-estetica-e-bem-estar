@@ -142,9 +142,10 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     setGiftAuto(false);
     setGiftCheckedFor(null);
     setGiftCardsLoaded(false);
-    // Vales com saldo (e o deste atendimento, mesmo que já usado/vencido)
+    // Vales com saldo, inclusive os já vencidos: um atendimento antigo, dentro da validade, ainda pode usar
+    // (a lista abaixo mostra só os válidos na data do atendimento). E o deste atendimento, mesmo que já usado.
     run(supabase.from("gift_card_usage").select("*").order("expires_at"))
-      .then((rows) => setGiftCards(((rows ?? []) as GiftCardUsage[]).filter((g) => g.state === "ativo" || g.id === appointment?.gift_card_id)))
+      .then((rows) => setGiftCards(((rows ?? []) as GiftCardUsage[]).filter((g) => g.state !== "usado" || g.id === appointment?.gift_card_id)))
       .catch(() => setGiftCards([]))
       .finally(() => setGiftCardsLoaded(true));
     const leadId = !appointment ? defaults?.leadId : undefined;
