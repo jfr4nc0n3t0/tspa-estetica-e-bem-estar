@@ -434,6 +434,8 @@ create index if not exists gift_cards_buyer_idx on public.gift_cards (buyer_id);
 -- Quem recebeu (cliente cadastrada): ligado sozinho no primeiro uso do vale
 alter table public.gift_cards add column if not exists recipient_id uuid references public.clients (id) on delete set null;
 create index if not exists gift_cards_recipient_idx on public.gift_cards (recipient_id);
+-- Cuidados dados no vale (o agendamento já abre com eles)
+alter table public.gift_cards add column if not exists service_ids uuid[];
 
 -- Atendimento pago (todo ou em parte) com um vale
 alter table public.appointments add column if not exists gift_card_id uuid references public.gift_cards (id) on delete set null;

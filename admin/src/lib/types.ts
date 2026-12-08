@@ -198,6 +198,8 @@ export type GiftCard = {
   recipient_name: string | null; // pode ficar em branco até a pessoa presenteada aparecer
   recipient_id: string | null; // cliente que recebeu: ligado sozinho no primeiro uso do vale
   description: string; // "Head Spa Imersão + Massagem Relaxante" ou "Valor livre"
+  /** Cuidados dados (vales antigos não têm: reconhecidos pelo nome na descrição) */
+  service_ids: string[] | null;
   amount: number;
   paid_at: string;
   payment_method: Exclude<PaymentMethod, "pacote">;

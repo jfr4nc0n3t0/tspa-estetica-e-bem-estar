@@ -24,9 +24,11 @@ import {
   comboTotal,
   comboPrices,
 } from "../lib/types";
+import { giftServiceIds, pendingGiftFor } from "../lib/giftCards";
 import { afterVisitMessage, confirmationMessage, cpfRequestMessage, reviewMessage, waLink } from "../lib/whatsapp";
 
-export type AppointmentDefaults = { date?: string; time?: string; room?: 1 | 2; clientId?: string; leadId?: string };
+/** giftId: vale a usar (vindo de "Agendar o presente") */
+export type AppointmentDefaults = { date?: string; time?: string; room?: 1 | 2; clientId?: string; leadId?: string; giftId?: string };
 
 type LeadInfo = { id: string; name: string; whatsapp: string; interest: string | null; client_id: string | null };
 
@@ -76,6 +78,11 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
   const [giftId, setGiftId] = useState<string | null>(null);
   const [giftAmount, setGiftAmount] = useState("");
   const [pickingGift, setPickingGift] = useState(false);
+  const [giftCardsLoaded, setGiftCardsLoaded] = useState(false);
+  // Vale da cliente colocado sozinho (cuidados + desconto); o valor do vale acompanha o do atendimento
+  const [giftAuto, setGiftAuto] = useState(false);
+  /** Cliente para quem já procuramos um vale (não coloca de novo depois de "Não usar") */
+  const [giftCheckedFor, setGiftCheckedFor] = useState<string | null>(null);
   const today = toDateInput(new Date());
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
@@ -132,10 +139,14 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     setCpf("");
     setLead(null);
     setPickingGift(false);
+    setGiftAuto(false);
+    setGiftCheckedFor(null);
+    setGiftCardsLoaded(false);
     // Vales com saldo (e o deste atendimento, mesmo que já usado/vencido)
     run(supabase.from("gift_card_usage").select("*").order("expires_at"))
       .then((rows) => setGiftCards(((rows ?? []) as GiftCardUsage[]).filter((g) => g.state === "ativo" || g.id === appointment?.gift_card_id)))
-      .catch(() => setGiftCards([]));
+      .catch(() => setGiftCards([]))
+      .finally(() => setGiftCardsLoaded(true));
     const leadId = !appointment ? defaults?.leadId : undefined;
     Promise.all([
       run(supabase.from("clients").select("id, name, whatsapp, allergies, pregnant, massage_pressure, preferences, review_asked_at, reviewed_at, cpf").order("name")),
@@ -317,7 +328,39 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     setGiftId(null);
     setGiftAmount("");
     setPickingGift(false);
+    setGiftAuto(false);
   }
+
+  // Novo agendamento: a cliente ganhou um vale e ainda não agendou → já coloca os cuidados do presente e o desconto
+  useEffect(() => {
+    if (!open || appointment || !giftCardsLoaded) return;
+    const key = clientMode === "existing" ? selectedClient?.id ?? null : null;
+    if (key === giftCheckedFor) return;
+    setGiftCheckedFor(key);
+    // Trocou de cliente: o vale colocado sozinho era da anterior
+    if (giftAuto) removeGift();
+    if (!selectedClient || clientMode !== "existing" || (giftId && !giftAuto)) return;
+    const chosen = defaults?.giftId ? giftCards.find((g) => g.id === defaults.giftId) : undefined;
+    const g = chosen && chosen.state === "ativo" ? chosen : pendingGiftFor(giftCards, selectedClient, date);
+    if (!g) return;
+    const ids = giftServiceIds(g, services);
+    let total = priceNum;
+    if (ids.length && (serviceIds.length === 0 || !servicesTouched)) {
+      applyServices(ids);
+      total = comboTotal(ids.map((id) => services.find((x) => x.id === id)).filter((x): x is Service => Boolean(x)));
+    }
+    setGiftId(g.id);
+    setGiftAmount(String(Math.min(giftRoom(g), total)));
+    setGiftAuto(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, appointment, giftCardsLoaded, clientMode, selectedClient?.id, giftCheckedFor]);
+
+  // Vale colocado sozinho: usa do vale o que couber no valor do atendimento (até alguém mudar à mão)
+  useEffect(() => {
+    if (!giftAuto || !usingGift) return;
+    setGiftAmount(String(Math.min(giftRoom(usingGift), priceNum)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [giftAuto, usingGift?.id, priceNum]);
 
   /** Troca a lista de serviços e soma duração e valor. */
   function applyServices(ids: string[]) {
@@ -594,6 +637,18 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
           </div>
         )}
 
+        {giftAuto && usingGift && selectedClient && (
+          <p className="-mt-1 flex gap-2 rounded-xl bg-ochre/15 px-3.5 py-2.5 text-sm text-ochre">
+            <Gift className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>
+              {selectedClient.name.split(" ")[0]} tem o vale <b className="font-mono font-medium">{usingGift.code}</b>
+              {giftServiceIds(usingGift, services).length
+                ? ". Já colocamos os cuidados do presente e o desconto."
+                : ` de ${brl(giftRoom(usingGift))}. Escolha o serviço: o desconto entra sozinho.`}
+            </span>
+          </p>
+        )}
+
         <div>
           <span className="mb-1.5 block text-sm font-medium text-foreground/80">Serviços</span>
           {selectedServices.length > 0 && (
@@ -749,7 +804,10 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
             onRemove={removeGift}
             room={giftRoom}
             amount={giftAmount}
-            onAmount={setGiftAmount}
+            onAmount={(v) => {
+              setGiftAuto(false);
+              setGiftAmount(v);
+            }}
             price={priceNum}
             giftNum={giftNum}
             dueNow={dueNow}

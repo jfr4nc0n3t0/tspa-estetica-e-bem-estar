@@ -184,6 +184,7 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId: fixedBuyerId, b
       recipient_id: selected?.id ?? null,
       recipient_name: selected?.name ?? (typed || null),
       description: finalDescription,
+      service_ids: mode === "valor" ? null : picked.length ? picked : gift?.service_ids ?? null,
       amount: amountNum,
       paid_at: paidAt,
       payment_method: method,

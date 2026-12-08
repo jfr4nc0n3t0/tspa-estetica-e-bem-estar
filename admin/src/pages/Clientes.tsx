@@ -17,6 +17,7 @@ import { run, supabase } from "../lib/supabase";
 import { GIFT_STATE_LABEL, PACKAGE_STATE_LABEL, PAYMENT_LABEL, PRESSURE_LABEL, STATUS_LABEL, type Appointment, type ClientOverview, type ClientRow, type GiftCardUsage, type PackageUsage, type Pressure } from "../lib/types";
 import { birthdayMessage, birthdayMonthMessage, clientMessage, giftCardMessage, reviewMessage, waLink } from "../lib/whatsapp";
 import { GiftCardSheet } from "./GiftCardSheet";
+import { giftUnscheduled, giftUserId } from "../lib/giftCards";
 import { PackageSheet } from "./PackageSheet";
 
 /** Regras dos filtros (as mesmas da view client_overview no banco) */
@@ -513,6 +514,8 @@ function ClientSheet({
   const [packages, setPackages] = useState<PackageUsage[] | null>(null);
   const [editingPackage, setEditingPackage] = useState<PackageUsage | "new" | null>(null);
   const [gifts, setGifts] = useState<GiftCardUsage[] | null>(null);
+  /** Vale que ela vai usar e ainda não agendou (o que vence primeiro) */
+  const pendingGift = client ? (gifts ?? []).filter((g) => giftUnscheduled(g) && giftUserId(g) === client.id).sort((a, b) => a.expires_at.localeCompare(b.expires_at))[0] : undefined;
   const [editingGift, setEditingGift] = useState<GiftCardUsage | "new" | null>(null);
   const [review, setReview] = useState<{ asked: string | null; done: string | null }>({ asked: null, done: null });
   const [saving, setSaving] = useState(false);
@@ -740,6 +743,28 @@ function ClientSheet({
           </div>
           {client.next_visit && (
             <p className="mt-2 text-center text-sm text-primary">Próximo horário: {fmt(client.next_visit, "dd/MM 'às' HH:mm")}</p>
+          )}
+          {pendingGift && (
+            <div className="mt-3 rounded-2xl border border-primary/30 bg-primary/10 p-3.5">
+              <p className="flex items-start gap-2 text-sm">
+                <Gift className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                <span className="min-w-0">
+                  <span className="block font-medium">{pendingGift.buyer_id === client.id ? "Tem um vale-presente" : "Ganhou um vale-presente"}</span>
+                  <span className="block text-xs text-muted-foreground">
+                    {pendingGift.buyer_id === client.id ? "" : `de ${pendingGift.buyer_name} · `}
+                    <span className="font-mono">{pendingGift.code}</span> · vale até {fmt(`${pendingGift.expires_at}T00:00:00`, "dd/MM")}
+                  </span>
+                </span>
+              </p>
+              <p className="mt-2 flex items-baseline justify-between gap-3 text-sm">
+                <span className="min-w-0">{pendingGift.description === "Valor livre" ? "Um valor" : pendingGift.description}</span>
+                <span className="shrink-0 font-semibold tabular-nums">{brl(pendingGift.balance)}</span>
+              </p>
+              <p className="text-xs text-muted-foreground">ainda não agendou</p>
+              <Button size="sm" className="mt-2.5 h-10 w-full" onClick={() => navigate(`/agenda?cliente=${client.id}&vale=${pendingGift.id}`)}>
+                <CalendarPlus className="h-4 w-4" /> Agendar o presente
+              </Button>
+            </div>
           )}
           {birthdayToday(client.birthday) && client.whatsapp && (
             <a

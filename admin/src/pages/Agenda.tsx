@@ -111,7 +111,7 @@ export default function Agenda() {
       return;
     }
     if (clientId || leadId) {
-      setSheet({ defaults: { clientId: clientId ?? undefined, leadId: leadId ?? undefined, date: toDateInput(day) } });
+      setSheet({ defaults: { clientId: clientId ?? undefined, leadId: leadId ?? undefined, giftId: params.get("vale") ?? undefined, date: toDateInput(day) } });
       navigate("/agenda", { replace: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { addDays, differenceInCalendarDays, parseISO } from "date-fns";
-import { Plus, Search } from "lucide-react";
+import { CalendarPlus, Plus, Search } from "lucide-react";
+import { useLocation } from "wouter";
+import { giftUnscheduled, giftUserId } from "../lib/giftCards";
 import { Sheet } from "../components/Sheet";
 import { Button, ErrorBox, Input, Spinner, cx } from "../components/ui";
 import { brl, fmt, normalize, toDateInput } from "../lib/format";
@@ -33,6 +35,7 @@ export function GiftCardsSheet({ open, onClose, onChanged }: { open: boolean; on
   const [tab, setTab] = useState<Tab>("ativo");
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<GiftCardUsage | "new" | null>(null);
+  const [, navigate] = useLocation();
 
   const data = useLoad(
     async () => (open ? ((await run(supabase.from("gift_card_usage").select("*").order("expires_at").limit(500))) as GiftCardUsage[]) : null),
@@ -140,7 +143,18 @@ export function GiftCardsSheet({ open, onClose, onChanged }: { open: boolean; on
               <ul className="space-y-2">
                 {list.map((g) => (
                   <li key={g.id}>
-                    <GiftItem g={g} onOpen={() => setEditing(g)} />
+                    <GiftItem
+                      g={g}
+                      onOpen={() => setEditing(g)}
+                      onSchedule={
+                        giftUnscheduled(g) && giftUserId(g)
+                          ? () => {
+                              onClose();
+                              navigate(`/agenda?cliente=${giftUserId(g)}&vale=${g.id}`);
+                            }
+                          : undefined
+                      }
+                    />
                   </li>
                 ))}
               </ul>
@@ -157,7 +171,7 @@ export function GiftCardsSheet({ open, onClose, onChanged }: { open: boolean; on
   );
 }
 
-function GiftItem({ g, onOpen }: { g: GiftCardUsage; onOpen: () => void }) {
+function GiftItem({ g, onOpen, onSchedule }: { g: GiftCardUsage; onOpen: () => void; onSchedule?: () => void }) {
   const left = remaining(g);
   const used = Number(g.used);
   const reserved = Number(g.reserved);
@@ -187,29 +201,38 @@ function GiftItem({ g, onOpen }: { g: GiftCardUsage; onOpen: () => void }) {
             .join(" · ");
 
   return (
-    <button type="button" onClick={onOpen} className="w-full rounded-2xl border border-border/80 bg-card px-3.5 py-3 text-left hover:bg-muted/40">
-      <span className="flex items-center justify-between gap-2">
-        <span className="font-mono text-xs tracking-wide text-taupe">{g.code}</span>
-        <span className={cx("rounded-full px-2 py-0.5 text-[0.7rem] font-medium", badge.cls)}>{badge.text}</span>
-      </span>
-      <span className="mt-1 flex items-start justify-between gap-3">
-        <span className="min-w-0">
-          <span className="block truncate text-sm font-medium">
-            {g.buyer_name}
-            {g.recipient_name && g.recipient_name !== g.buyer_name ? ` → ${g.recipient_name}` : ""}
+    <div className="rounded-2xl border border-border/80 bg-card hover:bg-muted/40">
+      <button type="button" onClick={onOpen} className="w-full px-3.5 pb-3 pt-3 text-left">
+        <span className="flex items-center justify-between gap-2">
+          <span className="font-mono text-xs tracking-wide text-taupe">{g.code}</span>
+          <span className={cx("rounded-full px-2 py-0.5 text-[0.7rem] font-medium", badge.cls)}>{badge.text}</span>
+        </span>
+        <span className="mt-1 flex items-start justify-between gap-3">
+          <span className="min-w-0">
+            <span className="block truncate text-sm font-medium">
+              {g.buyer_name}
+              {g.recipient_name && g.recipient_name !== g.buyer_name ? ` → ${g.recipient_name}` : ""}
+            </span>
+            <span className="block truncate text-xs text-muted-foreground">{g.description === "Valor livre" ? "Um valor" : g.description}</span>
           </span>
-          <span className="block truncate text-xs text-muted-foreground">{g.description === "Valor livre" ? "Um valor" : g.description}</span>
+          <span className={cx("shrink-0 font-serif text-xl tabular-nums", g.state !== "ativo" && "text-muted-foreground")}>
+            {brl(g.state === "usado" ? amount : left)}
+          </span>
         </span>
-        <span className={cx("shrink-0 font-serif text-xl tabular-nums", g.state !== "ativo" && "text-muted-foreground")}>
-          {brl(g.state === "usado" ? amount : left)}
-        </span>
-      </span>
-      {g.state === "ativo" && (
-        <span className="mt-2 block h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-          <span className="block h-full bg-primary" style={{ width: `${amount > 0 ? Math.min(100, (used / amount) * 100) : 0}%` }} />
-        </span>
+        {g.state === "ativo" && (
+          <span className="mt-2 block h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+            <span className="block h-full bg-primary" style={{ width: `${amount > 0 ? Math.min(100, (used / amount) * 100) : 0}%` }} />
+          </span>
+        )}
+        <span className="mt-1.5 block text-xs text-muted-foreground">{detail}</span>
+      </button>
+      {onSchedule && (
+        <div className="-mt-1 flex justify-end px-3.5 pb-3">
+          <button type="button" onClick={onSchedule} className="inline-flex h-8 items-center gap-1.5 rounded-full bg-primary/10 px-3 text-xs font-medium text-primary hover:bg-primary/15">
+            <CalendarPlus className="h-3.5 w-3.5" aria-hidden="true" /> Agendar
+          </button>
+        </div>
       )}
-      <span className="mt-1.5 block text-xs text-muted-foreground">{detail}</span>
-    </button>
+    </div>
   );
 }
