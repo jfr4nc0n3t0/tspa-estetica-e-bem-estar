@@ -139,9 +139,9 @@ export function Card({ className, children, ...props }: { className?: string; ch
   );
 }
 
-export function Stat({ label, value, hint, tone }: { label: string; value: ReactNode; hint?: ReactNode; tone?: "positive" | "negative" }) {
+export function Stat({ label, value, hint, tone, className }: { label: string; value: ReactNode; hint?: ReactNode; tone?: "positive" | "negative"; className?: string }) {
   return (
-    <Card className="min-w-0 p-3 sm:p-3.5">
+    <Card className={cx("min-w-0 p-3 sm:p-3.5", className)}>
       <p className="text-[0.65rem] font-medium uppercase leading-snug tracking-[0.1em] text-muted-foreground sm:text-xs sm:tracking-[0.14em]">{label}</p>
       <p className={cx("mt-1.5 text-[1.05rem] font-semibold leading-tight tabular-nums [overflow-wrap:anywhere] sm:text-xl", tone === "positive" && "text-primary", tone === "negative" && "text-danger")}>
         {value}

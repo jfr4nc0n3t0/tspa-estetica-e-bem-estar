@@ -685,6 +685,14 @@ alter table public.transactions
   add column if not exists recurring_id uuid references public.recurring_expenses (id) on delete set null;
 create index if not exists transactions_recurring_idx on public.transactions (recurring_id);
 
+-- Despesa paga ou a pagar (as fixas entram todo mês como "a pagar")
+alter table public.transactions add column if not exists paid boolean not null default true;
+alter table public.transactions add column if not exists paid_at date;
+alter table public.transactions drop constraint if exists transactions_paid_at;
+alter table public.transactions
+  add constraint transactions_paid_at check (paid or paid_at is null);
+create index if not exists transactions_unpaid_idx on public.transactions (date) where not paid;
+
 -- Lança as despesas fixas que faltam até o mês atual. O painel chama ao abrir o Financeiro.
 -- Cada mês é lançado uma única vez: se você apagar o lançamento de um mês, ele não volta.
 create or replace function public.generate_recurring_expenses()
@@ -711,10 +719,10 @@ begin
     while m <= current_month loop
       last_day := extract(day from (m + interval '1 month' - interval '1 day'))::int;
       insert into public.transactions
-        (kind, category, description, amount, date, payment_method, recurring_id, is_sample)
+        (kind, category, description, amount, date, payment_method, recurring_id, is_sample, paid)
       values
         ('despesa', r.category, r.description, r.amount, m + (least(r.day_of_month, last_day) - 1),
-         r.payment_method, r.id, r.is_sample);
+         r.payment_method, r.id, r.is_sample, false);
       update public.recurring_expenses set generated_until = m where id = r.id;
       created := created + 1;
       m := (m + interval '1 month')::date;

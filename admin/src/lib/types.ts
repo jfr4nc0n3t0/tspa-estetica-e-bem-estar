@@ -150,6 +150,10 @@ export type Transaction = {
   payment_method: PaymentMethod | null;
   appointment_id: string | null;
   recurring_id: string | null;
+  /** Despesa já paga (entradas são sempre true). As fixas entram todo mês como a pagar. */
+  paid: boolean;
+  /** Dia em que a despesa foi paga */
+  paid_at: string | null;
   is_sample: boolean;
   /** Atendimento ligado (só a data), quando a entrada veio da Agenda */
   appointments?: { starts_at: string } | null;

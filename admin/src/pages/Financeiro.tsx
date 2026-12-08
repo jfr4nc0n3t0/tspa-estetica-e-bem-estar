@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { addMonths, addYears, endOfMonth, endOfYear, getYear, setMonth as withMonth, startOfMonth, startOfYear } from "date-fns";
-import { CalendarClock, ChevronLeft, ChevronRight, FileText, Gift, Plus, Repeat } from "lucide-react";
+import { addMonths, addYears, differenceInCalendarDays, endOfMonth, endOfYear, getYear, setMonth as withMonth, startOfMonth, startOfYear } from "date-fns";
+import { CalendarClock, ChevronLeft, ChevronRight, FileText, Gift, Plus, Receipt, Repeat } from "lucide-react";
 import { Popover } from "../components/Popover";
 import { GiftCardSheet } from "./GiftCardSheet";
 import { GiftCardsSheet, loadGiftSummary } from "./GiftCardsSheet";
@@ -36,6 +36,7 @@ export default function Financeiro() {
   const [invoicesOpen, setInvoicesOpen] = useState(false);
   const [sellingGift, setSellingGift] = useState(false);
   const [giftsOpen, setGiftsOpen] = useState(false);
+  const [paying, setPaying] = useState<Transaction | null>(null);
   const { settings } = useAppData();
 
   // Período na tela: o mês escolhido ou o ano inteiro dele
@@ -58,6 +59,11 @@ export default function Financeiro() {
     [],
   );
 
+  // Todas as despesas a pagar, de qualquer mês (depois do tx, que lança as fixas do mês)
+  const unpaid = useLoad(
+    async () => (tx.data ? ((await run(supabase.from("transactions").select("*").eq("kind", "despesa").eq("paid", false).order("date").order("created_at"))) as Transaction[]) : null),
+    [tx.data],
+  );
   const gifts = useLoad(loadGiftSummary, []);
   const invoices = useLoad(() => countInvoicesToRequest(settings.invoices_since), [settings.invoices_since]);
 
@@ -68,6 +74,7 @@ export default function Financeiro() {
   const totalOut = expenses.reduce((s, t) => s + Number(t.amount), 0);
   const fromAppointments = income.filter((t) => t.appointment_id);
   const ticket = fromAppointments.length ? fromAppointments.reduce((s, t) => s + Number(t.amount), 0) / fromAppointments.length : 0;
+  const paidOut = expenses.filter((t) => t.paid).reduce((s, t) => s + Number(t.amount), 0);
   const pendingList = pending.data ?? [];
   const pendingTotal = pendingList.reduce((s, a) => s + amountDue(a), 0);
 
@@ -87,6 +94,7 @@ export default function Financeiro() {
 
   const reloadAll = async () => {
     await tx.reload();
+    unpaid.reload();
     pending.reload();
     recurring.reload();
     invoices.reload();
@@ -108,6 +116,17 @@ export default function Financeiro() {
 
   const shift = (direction: 1 | -1) => setMonth(view === "mes" ? addMonths(month, direction) : startOfMonth(addYears(month, direction)));
   const today = toDateInput(new Date());
+
+  const unpaidList = unpaid.data ?? [];
+  const unpaidTotal = unpaidList.reduce((s, t) => s + Number(t.amount), 0);
+  const overdue = unpaidList.filter((t) => t.date < today).length;
+  const nextDue = unpaidList.find((t) => t.date >= today);
+  const unpaidHint =
+    unpaidList.length === 0
+      ? "tudo pago"
+      : overdue > 0
+        ? `${overdue} atrasada${overdue > 1 ? "s" : ""}`
+        : `${unpaidList.length} conta${unpaidList.length > 1 ? "s" : ""}${nextDue ? ` · vence dia ${Number(nextDue.date.slice(8, 10))}` : ""}`;
 
   return (
     <>
@@ -176,11 +195,18 @@ export default function Financeiro() {
         <Spinner />
       ) : (
         <>
-          <div className="mt-4 grid grid-cols-2 gap-2 md:grid-cols-4 md:gap-3">
+          <div className="mt-4 grid grid-cols-2 gap-2 md:grid-cols-5 md:gap-3">
             <Stat label="Entradas" value={brl(totalIn)} />
-            <Stat label="Despesas" value={brl(totalOut)} />
+            <Stat label="Despesas" value={brl(totalOut)} hint={paidOut < totalOut ? (paidOut > 0 ? `${brl(paidOut)} pagos` : "nada pago ainda") : totalOut > 0 ? "tudo pago" : undefined} />
             <Stat label="Resultado" value={brl(totalIn - totalOut)} tone={totalIn - totalOut >= 0 ? "positive" : "negative"} />
-            <Stat label="Ticket médio" value={brl(ticket)} hint={`${fromAppointments.length} atendimentos pagos`} />
+            <Stat
+              label="A pagar"
+              value={brl(unpaidTotal)}
+              hint={unpaidHint}
+              tone={overdue > 0 ? "negative" : undefined}
+              className={cx(unpaidList.length > 0 && "border-ochre/50")}
+            />
+            <Stat className="col-span-2 md:col-span-1" label="Ticket médio" value={brl(ticket)} hint={`${fromAppointments.length} atendimentos pagos`} />
           </div>
 
           {projected.length > 0 && (
@@ -192,6 +218,40 @@ export default function Financeiro() {
           )}
 
           {view === "ano" && <YearOverview year={getYear(month)} transactions={list} onMonth={openMonth} />}
+
+          {/* A pagar: todas as despesas em aberto, a mais atrasada primeiro */}
+          {unpaidList.length > 0 && (
+            <>
+              <SectionTitle action={<span className="text-sm font-semibold tabular-nums text-taupe">{brl(unpaidTotal)}</span>}>A pagar</SectionTitle>
+              <Card className="divide-y divide-border/70">
+                {unpaidList.map((t) => (
+                  <div key={t.id} className="flex items-center gap-3 px-4 py-3">
+                    <button type="button" onClick={() => setEditing(t)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+                      <div className="w-10 shrink-0 text-center">
+                        <p className="text-base font-semibold leading-none tabular-nums">{fmt(t.date, "dd")}</p>
+                        <p className="text-[0.65rem] uppercase text-muted-foreground">{fmt(t.date, "MMM")}</p>
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-medium">{t.description || t.category}</p>
+                        <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs">
+                          <span className="tabular-nums text-sm text-muted-foreground">{brl(t.amount)}</span>
+                          {t.recurring_id && (
+                            <Badge className="bg-muted text-muted-foreground">
+                              <Repeat className="h-3 w-3" aria-hidden="true" /> fixa
+                            </Badge>
+                          )}
+                          <DueBadge date={t.date} today={today} />
+                        </p>
+                      </div>
+                    </button>
+                    <Button size="sm" variant="secondary" onClick={() => setPaying(t)}>
+                      Paguei
+                    </Button>
+                  </div>
+                ))}
+              </Card>
+            </>
+          )}
 
           {/* A receber */}
           <SectionTitle>A receber</SectionTitle>
@@ -334,6 +394,10 @@ export default function Financeiro() {
                               <Repeat className="h-3 w-3" aria-hidden="true" /> fixa
                             </Badge>
                           )}
+                          {t.kind === "despesa" && !t.paid && <Badge className="bg-ochre/15 text-ochre">a pagar</Badge>}
+                          {t.kind === "despesa" && t.paid && t.paid_at && (t.recurring_id || t.paid_at !== t.date) && (
+                            <Badge className="bg-muted text-muted-foreground">pago {fmt(`${t.paid_at}T00:00:00`, "dd/MM")}</Badge>
+                          )}
                         </p>
                       </div>
                       <span className={cx("font-semibold tabular-nums", t.kind === "entrada" ? "text-primary" : "text-taupe")}>
@@ -388,6 +452,7 @@ export default function Financeiro() {
         onClose={() => setEditing(null)}
         onSaved={reloadAll}
       />
+      <PaySheet transaction={paying} today={today} onClose={() => setPaying(null)} onSaved={reloadAll} />
       <ReceiveSheet appointment={receiving} onClose={() => setReceiving(null)} onSaved={reloadAll} />
       <GiftCardSheet open={sellingGift} onClose={() => setSellingGift(false)} onSaved={reloadAll} gift={null} />
       <GiftCardsSheet open={giftsOpen} onClose={() => setGiftsOpen(false)} onChanged={reloadAll} />
@@ -568,6 +633,11 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
   const [description, setDescription] = useState("");
   const [payment, setPayment] = useState<PaymentMethod | "">("");
   const [repeat, setRepeat] = useState(false);
+  const [paid, setPaid] = useState(true);
+  /** Dia do pagamento; vazio = a data (ou hoje, se ela ainda não chegou) */
+  const [paidAt, setPaidAt] = useState("");
+  const todayInput = toDateInput(new Date());
+  const defaultPaidAt = date <= todayInput ? date : todayInput;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fromAgenda = Boolean(transaction?.appointment_id);
@@ -583,6 +653,9 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
     setDescription(transaction?.description ?? "");
     setPayment(transaction?.payment_method ?? "");
     setRepeat(!transaction && defaultRecurring);
+    // Avulsa nova já entra paga; a fixa entra a pagar (como as dos próximos meses)
+    setPaid(transaction ? transaction.paid : !defaultRecurring);
+    setPaidAt(transaction?.paid_at ?? "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, transaction?.id]);
 
@@ -598,7 +671,17 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
     if (!value || value <= 0) return setError("Digite um valor maior que zero.");
     setSaving(true);
     setError(null);
-    const payload = { kind, amount: value, date, category, description: description.trim() || null, payment_method: payment || null };
+    const isPaid = kind === "entrada" || paid;
+    const payload = {
+      kind,
+      amount: value,
+      date,
+      category,
+      description: description.trim() || null,
+      payment_method: payment || null,
+      paid: isPaid,
+      paid_at: kind === "despesa" && isPaid ? paidAt || defaultPaidAt : null,
+    };
     let createdRecurring: string | null = null;
     try {
       if (transaction) {
@@ -691,7 +774,7 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
             <Field label="Valor (R$)">
               <Input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0,00" autoFocus />
             </Field>
-            <Field label="Data">
+            <Field label={kind === "despesa" && !paid ? "Vencimento" : "Data"}>
               <Input type="date" value={date} onChange={(e) => e.target.value && setDate(e.target.value)} />
             </Field>
           </div>
@@ -713,7 +796,10 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
             <div className="rounded-xl bg-muted/60 px-4 py-3">
               <Switch
                 checked={repeat}
-                onChange={setRepeat}
+                onChange={(next) => {
+                  setRepeat(next);
+                  setPaid(!next);
+                }}
                 label="Repetir todo mês"
                 description={
                   repeat
@@ -721,6 +807,21 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
                     : "Para aluguel, internet, contador e outras despesas que se repetem."
                 }
               />
+            </div>
+          )}
+          {kind === "despesa" && (
+            <div className="space-y-3 rounded-xl bg-muted/60 px-4 py-3">
+              <Switch
+                checked={paid}
+                onChange={setPaid}
+                label="Pago"
+                description={paid ? "Já saiu do caixa." : "Desligado: fica em “A pagar” até você marcar."}
+              />
+              {paid && (
+                <Field label="Pago em">
+                  <Input type="date" value={paidAt || defaultPaidAt} max={todayInput} onChange={(e) => e.target.value && setPaidAt(e.target.value)} />
+                </Field>
+              )}
             </div>
           )}
           {transaction?.recurring_id && (
@@ -909,6 +1010,75 @@ function ReceiveSheet({ appointment, onClose, onSaved }: { appointment: Appointm
               {(Object.keys(PAYMENT_LABEL) as PaymentMethod[]).map((p) => <option key={p} value={p}>{PAYMENT_LABEL[p]}</option>)}
             </Select>
           </Field>
+          {error && <p className="rounded-xl bg-danger/10 px-3.5 py-3 text-sm text-danger">{error}</p>}
+        </div>
+      )}
+    </Sheet>
+  );
+}
+
+/** Situação do vencimento: atrasada, hoje, em poucos dias ou só a data */
+function DueBadge({ date, today }: { date: string; today: string }) {
+  const days = differenceInCalendarDays(new Date(`${date}T00:00:00`), new Date(`${today}T00:00:00`));
+  if (days < 0) return <Badge className="bg-danger/10 text-danger">venceu há {-days} dia{days < -1 ? "s" : ""}</Badge>;
+  if (days === 0) return <Badge className="bg-ochre/15 text-ochre">vence hoje</Badge>;
+  if (days <= 7) return <Badge className="bg-ochre/15 text-ochre">vence em {days} dia{days > 1 ? "s" : ""}</Badge>;
+  return <Badge>vence {fmt(`${date}T00:00:00`, "dd/MM")}</Badge>;
+}
+
+/** Marca uma despesa como paga: o dia (hoje já vem marcado) e a forma */
+function PaySheet({ transaction, today, onClose, onSaved }: { transaction: Transaction | null; today: string; onClose: () => void; onSaved: () => void }) {
+  const toast = useToast();
+  const [paidAt, setPaidAt] = useState(today);
+  const [payment, setPayment] = useState<PaymentMethod>("pix");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!transaction) return;
+    setPaidAt(today);
+    setPayment(transaction.payment_method ?? "pix");
+    setError(null);
+  }, [transaction, today]);
+
+  async function confirm() {
+    if (!transaction) return;
+    setSaving(true);
+    try {
+      await run(supabase.from("transactions").update({ paid: true, paid_at: paidAt, payment_method: payment }).eq("id", transaction.id));
+      toast("Despesa marcada como paga.");
+      onSaved();
+      onClose();
+    } catch (err) {
+      setError(friendlyError(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Sheet
+      open={transaction !== null}
+      onClose={onClose}
+      title={transaction ? `Pagar ${transaction.description || transaction.category}` : "Pagar"}
+      footer={<Button className="w-full" onClick={confirm} loading={saving}>Marcar como pago</Button>}
+    >
+      {transaction && (
+        <div className="space-y-4">
+          <p className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Receipt className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {brl(transaction.amount)} · vence {fmt(`${transaction.date}T00:00:00`, "dd/MM")}
+          </p>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Pago em">
+              <Input type="date" value={paidAt} max={today} onChange={(e) => e.target.value && setPaidAt(e.target.value)} />
+            </Field>
+            <Field label="Forma">
+              <Select value={payment} onChange={(e) => setPayment(e.target.value as PaymentMethod)}>
+                {(Object.keys(PAYMENT_LABEL) as PaymentMethod[]).map((p) => <option key={p} value={p}>{PAYMENT_LABEL[p]}</option>)}
+              </Select>
+            </Field>
+          </div>
           {error && <p className="rounded-xl bg-danger/10 px-3.5 py-3 text-sm text-danger">{error}</p>}
         </div>
       )}
