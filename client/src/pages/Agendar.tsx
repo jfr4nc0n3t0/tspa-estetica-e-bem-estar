@@ -4,6 +4,7 @@ import { SiWhatsapp } from "react-icons/si";
 import logoImage from "@assets/tspa_refugio_mark.png";
 import { experiences, facialServices, feetRitual, headSpaServices, massageServices, packages } from "@/data/services";
 import { whatsappUrl } from "@/lib/contact";
+import { brPhoneDigits, formatBrPhone, isValidBrPhone, maskBrPhoneInput } from "@shared/phone";
 import { siteMessage } from "@/lib/messages";
 
 // Formulário de interesse: também é o link da bio do Instagram (tspa.com.br/agendar?origem=instagram).
@@ -99,15 +100,17 @@ export default function Agendar() {
   }
   const interest = interests.join(", ");
   // O botão só libera com nome, WhatsApp com DDD e o aceite da LGPD marcado
-  const canSubmit =
-    name.trim().length >= 2 && whatsapp.replace(/\D/g, "").length >= 10 && consent && (!TURNSTILE_SITE_KEY || Boolean(turnstileToken));
+  const whatsappOk = isValidBrPhone(whatsapp);
+  // Avisa só depois de digitar o número inteiro (10 ou mais números)
+  const whatsappWrong = !whatsappOk && brPhoneDigits(whatsapp).length >= 10;
+  const canSubmit = name.trim().length >= 2 && whatsappOk && consent && (!TURNSTILE_SITE_KEY || Boolean(turnstileToken));
   const chosen = interests.filter((i) => i !== NOT_SURE).join(", ");
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
     if (name.trim().length < 2) return setError("Conte como podemos te chamar.");
-    if (whatsapp.replace(/\D/g, "").length < 10) return setError("Digite o WhatsApp com DDD.");
+    if (!whatsappOk) return setError("Digite o WhatsApp com DDD, como (83) 99999-0000.");
     if (!consent) return setError("Para continuar, marque o aceite de uso dos seus dados.");
 
     setStatus("sending");
@@ -207,8 +210,10 @@ export default function Agendar() {
                   name="tel"
                   type="tel"
                   value={whatsapp}
-                  onChange={(e) => setWhatsapp(e.target.value)}
-                  onBlur={(e) => setWhatsapp(e.target.value)}
+                  onChange={(e) => setWhatsapp(maskBrPhoneInput(e.target.value, whatsapp))}
+                  onBlur={(e) => setWhatsapp(formatBrPhone(e.target.value))}
+                  aria-invalid={whatsappWrong || undefined}
+                  aria-describedby={whatsappWrong ? "agendar-whatsapp-erro" : undefined}
                   inputMode="tel"
                   autoComplete="tel"
                   enterKeyHint="next"
@@ -216,6 +221,11 @@ export default function Agendar() {
                   maxLength={20}
                   required
                 />
+                {whatsappWrong && (
+                  <span id="agendar-whatsapp-erro" className="mt-1.5 block text-sm text-destructive">
+                    Confira o número: DDD + celular, como (83) 99999-0000.
+                  </span>
+                )}
               </label>
 
               <div>
@@ -285,7 +295,7 @@ export default function Agendar() {
               </button>
               {!canSubmit && (
                 <p className="-mt-2 text-center text-xs text-muted-foreground">
-                  {name.trim().length >= 2 && whatsapp.replace(/\D/g, "").length >= 10 && consent
+                  {name.trim().length >= 2 && whatsappOk && consent
                     ? "Só um instante: confirmando que você não é um robô…"
                     : "Preencha nome, WhatsApp com DDD e marque o aceite para enviar."}
                 </p>

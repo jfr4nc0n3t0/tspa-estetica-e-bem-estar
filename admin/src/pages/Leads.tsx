@@ -10,7 +10,7 @@ import { useConfirm } from "../components/Confirm";
 import { useToast } from "../components/Toast";
 import { Badge, Button, Card, ErrorBox, Field, Input, PageHeader, Select, Spinner, Textarea, cx } from "../components/ui";
 import { friendlyError } from "../lib/errors";
-import { firstName, fmt, normalize, plural } from "../lib/format";
+import { brPhoneDigits, firstName, fmt, formatBrPhone, isValidBrPhone, maskBrPhoneInput, normalize, plural } from "../lib/format";
 import { COLD_AFTER_DAYS, TEMPERATURE_LABEL, leadReference, leadTemperature, type Temperature } from "../lib/leadTemperature";
 import { useLoad } from "../lib/hooks";
 import { run, supabase } from "../lib/supabase";
@@ -392,7 +392,7 @@ function LeadSheet({ lead, open, onClose, onSaved }: { lead: Lead | null; open: 
     setError(null);
     setForm({
       name: lead?.name ?? "",
-      whatsapp: lead?.whatsapp ?? "",
+      whatsapp: formatBrPhone(lead?.whatsapp ?? ""),
       source: lead?.source ?? "instagram",
       interest: lead?.interest ?? "",
       notes: lead?.notes ?? "",
@@ -404,8 +404,8 @@ function LeadSheet({ lead, open, onClose, onSaved }: { lead: Lead | null; open: 
 
   async function save() {
     if (form.name.trim().length < 2) return setError("Digite o nome.");
-    const digits = form.whatsapp.replace(/\D/g, "");
-    if (digits.length < 10) return setError("Digite o WhatsApp com DDD.");
+    if (!isValidBrPhone(form.whatsapp)) return setError("Confira o WhatsApp: DDD + celular, como (83) 99999-0000.");
+    const digits = brPhoneDigits(form.whatsapp);
     setSaving(true);
     setError(null);
     const payload = { name: form.name.trim(), whatsapp: digits, source: form.source, interest: form.interest.trim() || null, notes: form.notes.trim() || null, stage: form.stage };
@@ -480,7 +480,15 @@ function LeadSheet({ lead, open, onClose, onSaved }: { lead: Lead | null; open: 
           <Input value={form.name} onChange={(e) => set("name", e.target.value)} />
         </Field>
         <Field label="WhatsApp">
-          <Input inputMode="tel" value={form.whatsapp} onChange={(e) => set("whatsapp", e.target.value)} placeholder="83 99999-0000" />
+          <Input
+            type="tel"
+            inputMode="tel"
+            autoComplete="off"
+            value={form.whatsapp}
+            onChange={(e) => set("whatsapp", maskBrPhoneInput(e.target.value, form.whatsapp))}
+            placeholder="(83) 99999-0000"
+            maxLength={20}
+          />
         </Field>
         <div className="grid grid-cols-2 gap-3">
           <Field label="Origem">

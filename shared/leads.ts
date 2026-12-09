@@ -1,15 +1,18 @@
 // Formulário de interesse (tspa.com.br/agendar): validação, proteção contra spam e gravação no Supabase.
 // Usado pelo servidor Express (server/routes.ts) e pela função da Cloudflare (functions/api/leads.ts).
 import { z } from "zod";
+import { brPhoneDigits, isValidBrPhone } from "./phone";
 
 export const LEAD_SOURCES = ["instagram", "whatsapp", "indicacao", "google", "site", "outro"] as const;
 
 const leadSchema = z.object({
   name: z.string().trim().min(2).max(100),
+  // Só número brasileiro válido: DDD + celular ou fixo (tira +55 e o 0 da frente)
   whatsapp: z
     .string()
-    .transform((value) => value.replace(/\D/g, ""))
-    .pipe(z.string().min(10).max(13)),
+    .max(30)
+    .refine(isValidBrPhone)
+    .transform((value) => brPhoneDigits(value)),
   interest: z.string().trim().max(300).optional(),
   source: z.enum(LEAD_SOURCES).catch("site"),
   consent: z.literal(true),
