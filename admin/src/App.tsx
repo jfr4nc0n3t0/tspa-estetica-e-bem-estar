@@ -10,6 +10,7 @@ import { Spinner } from "./components/ui";
 import { Login, NewPassword, NoAccess, SetupNeeded } from "./pages/Auth";
 import Agenda from "./pages/Agenda";
 import Financeiro from "./pages/Financeiro";
+import Notas from "./pages/Notas";
 import Clientes from "./pages/Clientes";
 import Leads from "./pages/Leads";
 import Mais from "./pages/Mais";
@@ -62,6 +63,7 @@ function AuthGate() {
         <Switch>
           <Route path="/agenda" component={Agenda} />
           <Route path="/financeiro" component={Financeiro} />
+          <Route path="/financeiro/notas" component={Notas} />
           <Route path="/clientes" component={Clientes} />
           <Route path="/leads" component={Leads} />
           <Route path="/mais" component={Mais} />

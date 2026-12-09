@@ -1,14 +1,30 @@
 import { useEffect, useMemo, useState } from "react";
 import { startOfMonth, subMonths } from "date-fns";
-import { CalendarCheck, Check, ExternalLink, MessageCircle, Paperclip, Send } from "lucide-react";
+import { Link } from "wouter";
+import { CalendarCheck, Check, ChevronLeft, ExternalLink, MessageCircle, Paperclip, Send, Settings2 } from "lucide-react";
 import { useConfirm } from "../components/Confirm";
 import { InvoiceFileField } from "../components/InvoiceFileField";
 import { Sheet } from "../components/Sheet";
 import { useToast } from "../components/Toast";
-import { Button, ErrorBox, Field, Input, Segmented, Spinner, cx } from "../components/ui";
+import { Button, ErrorBox, Field, Input, PageHeader, Segmented, Spinner, cx } from "../components/ui";
 import { useAppData } from "../lib/appData";
 import { friendlyError } from "../lib/errors";
-import { brl, cap, cpfDigits, fmt, formatAddress, formatCpf, hasFullAddress, isValidCpf, phone, toDateInput } from "../lib/format";
+import {
+  brPhoneDigits,
+  brl,
+  cap,
+  cpfDigits,
+  fmt,
+  formatAddress,
+  formatBrPhone,
+  formatCpf,
+  hasFullAddress,
+  isValidBrPhone,
+  isValidCpf,
+  maskBrPhoneInput,
+  phone,
+  toDateInput,
+} from "../lib/format";
 import { useLoad } from "../lib/hooks";
 import { INVOICE_FILE_COLS, deleteInvoiceFile, invoiceShareLink, type InvoiceFileOwner } from "../lib/invoiceFiles";
 import { run, supabase } from "../lib/supabase";
@@ -161,7 +177,8 @@ const monthOf = (a: { date: string }) => `${a.date.slice(0, 7)}-01`;
 const monthName = (month: string) => fmt(`${month}T00:00:00`, "MMMM");
 const monthLabel = (month: string) => cap(fmt(`${month}T00:00:00`, "MMMM 'de' yyyy"));
 
-export function InvoicesSheet({ open, onClose, onChanged }: { open: boolean; onClose: () => void; onChanged: () => void }) {
+/** Página Financeiro → Notas fiscais: pedir ao contador, registrar a nota e enviar à cliente */
+export default function Notas() {
   const toast = useToast();
   const { settings, refreshSettings } = useAppData();
   const since = settings.invoices_since ?? toDateInput(new Date());
@@ -175,12 +192,12 @@ export function InvoicesSheet({ open, onClose, onChanged }: { open: boolean; onC
   const [cpf, setCpf] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const currentMonth = toDateInput(startOfMonth(new Date()));
   const previousMonth = toDateInput(subMonths(startOfMonth(new Date()), 1));
 
   const data = useLoad(async () => {
-    if (!open) return null;
     // Sem nota e pedidas: todas. Emitidas e nota do mês: do mês passado para cá (resumo e lista).
     const recent = since > previousMonth ? since : previousMonth;
     const [open_, done, gifts, months] = await Promise.all([
@@ -199,7 +216,7 @@ export function InvoicesSheet({ open, onClose, onChanged }: { open: boolean; onC
       ...giftItems,
     ].sort((x, y) => x.date.localeCompare(y.date));
     return { rows, months: months as InvoiceMonth[] };
-  }, [open, since]);
+  }, [since]);
 
   const rows = useMemo(() => data.data?.rows ?? [], [data.data]);
   const months = data.data?.months ?? [];
@@ -224,20 +241,12 @@ export function InvoicesSheet({ open, onClose, onChanged }: { open: boolean; onC
   }, [rows, months, currentMonth]);
   const closingRows = toClose.find((c) => c.month === closing)?.rows ?? [];
 
-  // Ao abrir: já marca quem tem CPF
+  // Ao carregar: já marca quem tem CPF
   useEffect(() => {
-    if (!open || !data.data) return;
+    if (!data.data) return;
     setSelected(new Set(data.data.rows.filter((a) => !a.invoice_status && a.clients?.cpf).map((a) => a.key)));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, data.data]);
+  }, [data.data]);
 
-  useEffect(() => {
-    if (!open) return;
-    setTab("pedir");
-    setError(null);
-    setTypingCpf(null);
-    setSummaryMonth("atual");
-  }, [open]);
 
   // Resumo do mês (pelo dia do atendimento): individuais, nota do mês e sem nota
   const summary = useMemo(() => {
@@ -272,7 +281,6 @@ export function InvoicesSheet({ open, onClose, onChanged }: { open: boolean; onC
       await updateItems(chosen, { invoice_status: "pedida", invoice_requested_at: toDateInput(new Date()) });
       toast(`${n} nota${n > 1 ? "s" : ""} em “Pedidas”.`);
       await data.reload();
-      onChanged();
     } catch (err) {
       setError(friendlyError(err));
     } finally {
@@ -299,39 +307,54 @@ export function InvoicesSheet({ open, onClose, onChanged }: { open: boolean; onC
 
   const sendDisabled = !accountant || chosen.length === 0 || busy;
 
-  return (
-    <>
-      <Sheet
-        open={open}
-        onClose={onClose}
-        title="Notas fiscais"
-        footer={
-          tab === "pedir" && toRequest.length > 0 ? (
-            sendDisabled ? (
-              <Button className="w-full" disabled>
-                <Send className="h-4 w-4" />
-                {!accountant ? "Falta o WhatsApp do contador" : "Escolha os atendimentos"}
-              </Button>
-            ) : (
-              <a
-                href={waLink(accountant, message)}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={markRequested}
-                className="flex h-11 w-full items-center justify-center gap-2 rounded-full bg-primary text-sm font-medium text-primary-foreground hover:bg-primary/90"
-              >
-                <Send className="h-4 w-4" /> Enviar {chosen.length} ao contador
-              </a>
-            )
-          ) : undefined
-        }
+  const showSend = tab === "pedir" && toRequest.length > 0;
+  const sendButton =
+    sendDisabled ? (
+      <Button className="w-full px-5" disabled>
+        <Send className="h-4 w-4" />
+        {!accountant ? "Falta o WhatsApp do contador" : "Escolha os atendimentos"}
+      </Button>
+    ) : (
+      <a
+        href={waLink(accountant, message)}
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={markRequested}
+        className="flex h-11 w-full items-center justify-center gap-2 whitespace-nowrap rounded-full bg-primary px-5 text-sm font-medium text-primary-foreground hover:bg-primary/90"
       >
-        {data.error ? (
-          <ErrorBox message={data.error} onRetry={data.reload} />
-        ) : !data.data ? (
-          <Spinner />
-        ) : (
-          <div className="space-y-4">
+        <Send className="h-4 w-4" /> Enviar {chosen.length} ao contador
+      </a>
+    );
+
+  return (
+    <div className={cx(showSend && "pb-16 md:pb-0")}>
+      <Link href="/financeiro" className="mb-2 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+        <ChevronLeft className="h-4 w-4" /> Financeiro
+      </Link>
+      <PageHeader
+        title="Notas fiscais"
+        subtitle="Pedir ao contador, registrar e enviar à cliente"
+        action={
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            aria-label="Ajustes das notas"
+            title="Ajustes das notas"
+            className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-input bg-card text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <Settings2 className="h-[18px] w-[18px]" />
+          </button>
+        }
+      />
+
+      {data.error ? (
+        <ErrorBox message={data.error} onRetry={data.reload} />
+      ) : !data.data ? (
+        <Spinner />
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start lg:gap-6">
+          {/* Lado direito no computador; no celular vem antes da lista */}
+          <aside className="space-y-4 lg:sticky lg:top-6 lg:col-start-2 lg:row-start-1">
             {toClose.map((c) => (
               <div key={c.month} className="rounded-2xl bg-forest px-4 py-3.5 text-white">
                 <p className="text-[0.68rem] uppercase tracking-[0.2em] text-[#C9C1B4]">Fechamento</p>
@@ -348,19 +371,25 @@ export function InvoicesSheet({ open, onClose, onChanged }: { open: boolean; onC
                 </button>
               </div>
             ))}
-
             <MonthSummary {...summary} which={summaryMonth} onWhich={setSummaryMonth} previousMonth={previousMonth} currentMonth={currentMonth} />
+            <AccountantCard since={since} accountant={accountant} company={settings.month_invoice_name} onEdit={() => setSettingsOpen(true)} />
+          </aside>
 
-            <Segmented
-              value={tab}
-              onChange={setTab}
-              options={[
-                { value: "pedir", label: `A pedir${toRequest.length ? ` · ${toRequest.length}` : ""}` },
-                { value: "pedidas", label: `Pedidas${requested.length + monthsRequested.length ? ` · ${requested.length + monthsRequested.length}` : ""}` },
-                { value: "emitidas", label: "Emitidas" },
-              ]}
-            />
-
+          <section className="min-w-0 space-y-4 lg:col-start-1 lg:row-start-1">
+            <div className="flex items-center gap-3">
+              <div className="min-w-0 flex-1">
+                <Segmented
+                  value={tab}
+                  onChange={setTab}
+                  options={[
+                    { value: "pedir", label: `A pedir${toRequest.length ? ` · ${toRequest.length}` : ""}` },
+                    { value: "pedidas", label: `Pedidas${requested.length + monthsRequested.length ? ` · ${requested.length + monthsRequested.length}` : ""}` },
+                    { value: "emitidas", label: "Emitidas" },
+                  ]}
+                />
+              </div>
+              {showSend && <div className="hidden shrink-0 md:block">{sendButton}</div>}
+            </div>
             {tab === "pedir" &&
               (toRequest.length === 0 ? (
                 <p className="py-6 text-center text-sm text-muted-foreground">Nenhuma nota para pedir. Tudo em dia 🌿</p>
@@ -485,11 +514,25 @@ export function InvoicesSheet({ open, onClose, onChanged }: { open: boolean; onC
               ))}
 
             {error && <p className="rounded-xl bg-danger/10 px-3.5 py-3 text-sm text-danger">{error}</p>}
+          </section>
+        </div>
+      )}
 
-            <InvoiceSettings since={since} accountant={accountant} company={settings.month_invoice_name} onSaved={refreshSettings} />
-          </div>
-        )}
-      </Sheet>
+      {/* Celular: enviar ao contador fica fixo acima da barra de baixo */}
+      {showSend && (
+        <div className="fixed inset-x-0 bottom-[calc(4.6rem+env(safe-area-inset-bottom))] z-30 px-4 md:hidden">
+          <div className="mx-auto max-w-lg rounded-full shadow-lg shadow-forest/25">{sendButton}</div>
+        </div>
+      )}
+
+      <InvoiceSettingsSheet
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        since={since}
+        accountant={accountant}
+        company={settings.month_invoice_name}
+        onSaved={refreshSettings}
+      />
 
       <CloseMonthSheet
         month={closing}
@@ -497,28 +540,19 @@ export function InvoicesSheet({ open, onClose, onChanged }: { open: boolean; onC
         company={settings.month_invoice_name}
         accountant={accountant}
         onClose={() => setClosing(null)}
-        onClosed={async () => {
-          await data.reload();
-          onChanged();
-        }}
+        onClosed={data.reload}
       />
       <MonthIssueSheet
         month={issuingMonth}
         onClose={() => setIssuingMonth(null)}
-        onSaved={async () => {
-          await data.reload();
-          onChanged();
-        }}
+        onSaved={data.reload}
       />
       <InvoiceIssueSheet
         row={issuing}
         onClose={() => setIssuing(null)}
-        onSaved={async () => {
-          await data.reload();
-          onChanged();
-        }}
+        onSaved={data.reload}
       />
-    </>
+    </div>
   );
 }
 
@@ -1082,34 +1116,80 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceItem | null;
   );
 }
 
-/** WhatsApp do contador e a partir de quando acompanhar */
-function InvoiceSettings({ since, accountant, company, onSaved }: { since: string; accountant: string | null; company: string; onSaved: () => Promise<void> }) {
+/** Contador, data de início e nome da nota do mês (no computador fica ao lado; sem contador, aparece também no celular) */
+function AccountantCard({ since, accountant, company, onEdit }: { since: string; accountant: string | null; company: string; onEdit: () => void }) {
+  if (!accountant) {
+    return (
+      <div className="rounded-2xl border border-ochre/40 bg-ochre/10 px-4 py-3.5 text-sm">
+        <p className="font-medium">Falta o WhatsApp do contador</p>
+        <p className="mt-0.5 text-muted-foreground">Sem ele não dá para enviar o pedido das notas.</p>
+        <button type="button" onClick={onEdit} className="mt-2 font-medium text-primary underline-offset-2 hover:underline">
+          Colocar agora
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="hidden rounded-2xl border border-border/80 bg-card px-4 py-3.5 text-sm lg:block">
+      <p className="font-medium">Contador</p>
+      <p className="mt-0.5 text-muted-foreground">
+        {phone(accountant)} · desde {fmt(`${since}T00:00:00`, "dd/MM/yyyy")}
+      </p>
+      <p className="text-muted-foreground">Nota do mês em nome de {company}</p>
+      <button type="button" onClick={onEdit} className="mt-2 font-medium text-primary underline-offset-2 hover:underline">
+        Alterar ajustes
+      </button>
+    </div>
+  );
+}
+
+/** Ajustes das notas: WhatsApp do contador, a partir de quando acompanhar e o nome da nota do mês */
+function InvoiceSettingsSheet({
+  open,
+  onClose,
+  since,
+  accountant,
+  company,
+  onSaved,
+}: {
+  open: boolean;
+  onClose: () => void;
+  since: string;
+  accountant: string | null;
+  company: string;
+  onSaved: () => Promise<void>;
+}) {
   const toast = useToast();
-  const [openBox, setOpenBox] = useState(!accountant);
-  const [whats, setWhats] = useState(accountant ?? "");
+  const [whats, setWhats] = useState("");
   const [from, setFrom] = useState(since);
   const [name, setName] = useState(company);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    setWhats(accountant ?? "");
+    if (!open) return;
+    setWhats(formatBrPhone(accountant ?? ""));
     setFrom(since);
     setName(company);
-  }, [accountant, since, company]);
+    setError(null);
+  }, [open, accountant, since, company]);
 
   async function save() {
-    const digits = whats.replace(/\D/g, "");
-    if (digits && (digits.length < 10 || digits.length > 13)) return setError("WhatsApp inválido. Use DDD + número.");
+    if (whats && !isValidBrPhone(whats)) return setError("Confira o WhatsApp: DDD + celular, como (83) 99999-0000.");
     if (!from) return setError("Escolha a data.");
     if (name.trim().length < 2) return setError("Digite o nome que vai na nota do mês.");
     setSaving(true);
     setError(null);
     try {
-      await run(supabase.from("settings").update({ accountant_whatsapp: digits || null, invoices_since: from, month_invoice_name: name.trim() }).eq("id", 1));
+      await run(
+        supabase
+          .from("settings")
+          .update({ accountant_whatsapp: whats ? brPhoneDigits(whats) : null, invoices_since: from, month_invoice_name: name.trim() })
+          .eq("id", 1),
+      );
       await onSaved();
       toast("Ajustes das notas salvos.");
-      if (digits) setOpenBox(false);
+      onClose();
     } catch (err) {
       setError(friendlyError(err));
     } finally {
@@ -1117,37 +1197,38 @@ function InvoiceSettings({ since, accountant, company, onSaved }: { since: strin
     }
   }
 
-  if (!openBox) {
-    return (
-      <p className="text-center text-xs text-muted-foreground">
-        Contador: {accountant ? phone(accountant) : "—"} · desde {fmt(`${since}T00:00:00`, "dd/MM/yyyy")} · nota do mês: {company} ·{" "}
-        <button type="button" className="font-medium text-primary hover:underline" onClick={() => setOpenBox(true)}>
-          Alterar
-        </button>
-      </p>
-    );
-  }
-
   return (
-    <div className="space-y-3 rounded-2xl bg-muted/60 px-4 py-3.5">
-      <p className="text-sm font-medium">Ajustes das notas</p>
-      <div className="grid grid-cols-2 gap-3">
-        <Field label="WhatsApp do contador" hint={whats && phone(whats)}>
-          <Input inputMode="tel" value={whats} onChange={(e) => setWhats(e.target.value)} placeholder="83 99999-0000" />
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title="Ajustes das notas"
+      footer={
+        <Button className="w-full" onClick={save} loading={saving}>
+          Salvar ajustes
+        </Button>
+      }
+    >
+      <div className="space-y-4">
+        <Field label="WhatsApp do contador" hint="O pedido das notas vai para este número.">
+          <Input
+            type="tel"
+            inputMode="tel"
+            autoComplete="off"
+            value={whats}
+            onChange={(e) => setWhats(maskBrPhoneInput(e.target.value, whats))}
+            placeholder="(83) 99999-0000"
+            maxLength={20}
+          />
         </Field>
-        <Field label="Acompanhar desde">
+        <Field label="Acompanhar desde" hint="Atendimentos antes dessa data não entram em “A pedir” (as notas antigas já foram pedidas do jeito de antes).">
           <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
         </Field>
+        <Field label="Nome na nota do mês" hint="Em nome de quem sai a nota com os atendimentos sem nota individual.">
+          <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} />
+        </Field>
+        {error && <p className="rounded-xl bg-danger/10 px-3.5 py-3 text-sm text-danger">{error}</p>}
       </div>
-      <p className="text-xs text-muted-foreground">Atendimentos antes dessa data não entram em “A pedir” (as notas antigas já foram pedidas do jeito de antes).</p>
-      <Field label="Nome na nota do mês" hint="Em nome de quem sai a nota com os atendimentos sem nota individual.">
-        <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} />
-      </Field>
-      {error && <p className="text-sm text-danger">{error}</p>}
-      <Button size="sm" onClick={save} loading={saving}>
-        Salvar ajustes
-      </Button>
-    </div>
+    </Sheet>
   );
 }
 

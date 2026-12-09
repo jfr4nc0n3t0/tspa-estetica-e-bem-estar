@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "wouter";
 import { addMonths, addYears, differenceInCalendarDays, endOfMonth, endOfYear, getYear, setMonth as withMonth, startOfMonth, startOfYear } from "date-fns";
 import { CalendarClock, ChevronLeft, ChevronRight, FileText, Gift, Plus, Receipt, Repeat } from "lucide-react";
 import { Popover } from "../components/Popover";
@@ -12,7 +13,7 @@ import { friendlyError } from "../lib/errors";
 import { brl, cap, fmt, toDateInput } from "../lib/format";
 import { useAppData } from "../lib/appData";
 import { useLoad } from "../lib/hooks";
-import { InvoicesSheet, countInvoicesToRequest } from "./InvoicesSheet";
+import { countInvoicesToRequest } from "./Notas";
 import { run, supabase } from "../lib/supabase";
 import {
   EXPENSE_CATEGORIES,
@@ -33,7 +34,6 @@ export default function Financeiro() {
   const [editing, setEditing] = useState<Transaction | "new" | "new-recurring" | null>(null);
   const [editingRecurring, setEditingRecurring] = useState<RecurringExpense | null>(null);
   const [receiving, setReceiving] = useState<Appointment | null>(null);
-  const [invoicesOpen, setInvoicesOpen] = useState(false);
   const [sellingGift, setSellingGift] = useState(false);
   const [giftsOpen, setGiftsOpen] = useState(false);
   const [paying, setPaying] = useState<Transaction | null>(null);
@@ -305,7 +305,7 @@ export default function Financeiro() {
           {/* Notas fiscais (pedido ao contador) */}
           <SectionTitle>Notas fiscais</SectionTitle>
           <Card>
-            <button type="button" onClick={() => setInvoicesOpen(true)} className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-muted/50">
+            <Link href="/financeiro/notas" className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-muted/50">
               <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
               <span className="min-w-0 flex-1">
                 <span className="block font-medium">
@@ -317,7 +317,7 @@ export default function Financeiro() {
               </span>
               {invoices.data && invoices.data.count > 0 && <span className="font-semibold tabular-nums text-taupe">{brl(invoices.data.total)}</span>}
               <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
-            </button>
+            </Link>
           </Card>
 
           {/* Gráfico por categoria */}
@@ -456,7 +456,6 @@ export default function Financeiro() {
       <ReceiveSheet appointment={receiving} onClose={() => setReceiving(null)} onSaved={reloadAll} />
       <GiftCardSheet open={sellingGift} onClose={() => setSellingGift(false)} onSaved={reloadAll} gift={null} />
       <GiftCardsSheet open={giftsOpen} onClose={() => setGiftsOpen(false)} onChanged={reloadAll} />
-      <InvoicesSheet open={invoicesOpen} onClose={() => setInvoicesOpen(false)} onChanged={invoices.reload} />
       <RecurringSheet item={editingRecurring} onClose={() => setEditingRecurring(null)} onSaved={reloadAll} />
     </>
   );
