@@ -10,13 +10,25 @@ import {
   openInvoiceFile,
   type InvoiceFileOwner,
 } from "../lib/invoiceFiles";
+import { readNfse, type NfseInfo } from "../lib/nfse";
 import type { InvoiceFile } from "../lib/types";
 import { useConfirm } from "./Confirm";
 import { cx } from "./ui";
 import { useToast } from "./Toast";
 
-/** Anexar, abrir, baixar, trocar ou tirar o arquivo da nota fiscal (salva na hora) */
-export function InvoiceFileField({ owner, file, onChange }: { owner: InvoiceFileOwner; file: InvoiceFile | null; onChange: (file: InvoiceFile | null) => void }) {
+/**
+ * Anexar, abrir, baixar, trocar ou tirar o arquivo da nota fiscal (salva na hora).
+ * Com PDF, também lê a nota: `info` vem com os dados lidos, ou null se não deu para ler (foto: undefined).
+ */
+export function InvoiceFileField({
+  owner,
+  file,
+  onChange,
+}: {
+  owner: InvoiceFileOwner;
+  file: InvoiceFile | null;
+  onChange: (file: InvoiceFile | null, info?: NfseInfo | null) => void;
+}) {
   const input = useRef<HTMLInputElement>(null);
   const toast = useToast();
   const confirm = useConfirm();
@@ -28,9 +40,11 @@ export function InvoiceFileField({ owner, file, onChange }: { owner: InvoiceFile
     if (!chosen) return;
     setBusy(true);
     setError(null);
+    // Lê o PDF enquanto envia (no próprio aparelho)
+    const reading = chosen.type === "application/pdf" ? readNfse(chosen).catch(() => null) : Promise.resolve(undefined);
     try {
       const row = await attachInvoiceFile(owner, chosen, file);
-      onChange(row);
+      onChange(row, await reading);
       toast(file ? "Arquivo trocado." : "Arquivo anexado.");
     } catch (err) {
       setError(friendlyError(err));

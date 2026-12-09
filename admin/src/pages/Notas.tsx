@@ -27,6 +27,7 @@ import {
 } from "../lib/format";
 import { useLoad } from "../lib/hooks";
 import { INVOICE_FILE_COLS, deleteInvoiceFile, invoiceShareLink, type InvoiceFileOwner } from "../lib/invoiceFiles";
+import type { NfseInfo } from "../lib/nfse";
 import { run, supabase } from "../lib/supabase";
 import { APPOINTMENT_PAYMENT_LABEL, PAYMENT_LABEL, type Appointment, type ClientAddress, type GiftCard, type InvoiceFile, type InvoiceMonth, type InvoiceStatus } from "../lib/types";
 import { accountantMessage, cpfRequestMessage, invoiceGiftToClientMessage, invoiceToClientMessage, monthInvoiceMessage, waLink } from "../lib/whatsapp";
@@ -787,6 +788,8 @@ function MonthIssueSheet({ month, onClose, onSaved }: { month: InvoiceMonth | nu
   const [number, setNumber] = useState("");
   const [url, setUrl] = useState("");
   const [file, setFile] = useState<InvoiceFile | null>(null);
+  // O que foi lido do PDF anexado agora (null: não deu para ler)
+  const [read, setRead] = useState<{ info: NfseInfo | null } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -795,6 +798,7 @@ function MonthIssueSheet({ month, onClose, onSaved }: { month: InvoiceMonth | nu
     setNumber(month.invoice_number ?? "");
     setUrl(month.invoice_url ?? "");
     setFile(month.invoice_file ?? null);
+    setRead(null);
     setError(null);
   }, [month]);
 
@@ -811,7 +815,7 @@ function MonthIssueSheet({ month, onClose, onSaved }: { month: InvoiceMonth | nu
       await run(
         supabase
           .from("invoice_months")
-          .update({ status: "emitida", invoice_number: number.trim(), invoice_url: cleanUrl || null, issued_at: month.issued_at ?? toDateInput(new Date()) })
+          .update({ status: "emitida", invoice_number: number.trim(), invoice_url: cleanUrl || null, issued_at: read?.info?.issuedAt ?? month.issued_at ?? toDateInput(new Date()) })
           .eq("month", month.month),
       );
       toast("Nota do mês registrada.");
@@ -869,11 +873,14 @@ function MonthIssueSheet({ month, onClose, onSaved }: { month: InvoiceMonth | nu
           <InvoiceFileField
             owner={{ table: "invoice_months", month: month.month }}
             file={file}
-            onChange={(f) => {
+            onChange={(f, info) => {
               setFile(f);
+              setRead(f && info !== undefined ? { info } : null);
+              if (info?.number && !number.trim()) setNumber(info.number);
               void onSaved();
             }}
           />
+          {read && <NfseCheck info={read.info} number={number} onUseNumber={setNumber} expectedAmount={Number(month.total)} itemLabel="desta nota do mês" />}
           <Field label="Link do PDF (opcional)" hint={!validUrl ? <span className="text-ochre">O link precisa começar com https://</span> : undefined}>
             <Input value={url} onChange={(e) => setUrl(e.target.value)} inputMode="url" maxLength={500} placeholder="https://…" />
           </Field>
@@ -932,6 +939,8 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceItem | null;
   const [file, setFile] = useState<InvoiceFile | null>(null);
   // Link curto para a cliente: preparado antes do toque (o iPhone bloqueia abrir o WhatsApp depois de esperar)
   const [shareLink, setShareLink] = useState<string | null>(null);
+  // O que foi lido do PDF anexado agora (null: não deu para ler)
+  const [read, setRead] = useState<{ info: NfseInfo | null } | null>(null);
   const [linkError, setLinkError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -941,6 +950,7 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceItem | null;
     setNumber(row.invoice_number ?? "");
     setUrl(row.invoice_url ?? "");
     setFile(row.invoice_file);
+    setRead(null);
     setError(null);
   }, [row]);
 
@@ -986,7 +996,7 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceItem | null;
     invoice_status: "emitida",
     invoice_number: number.trim(),
     invoice_url: cleanUrl || null,
-    invoice_issued_at: row?.invoice_issued_at ?? toDateInput(new Date()),
+    invoice_issued_at: read?.info?.issuedAt ?? row?.invoice_issued_at ?? toDateInput(new Date()),
   });
 
   function check() {
@@ -1055,10 +1065,23 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceItem | null;
             <InvoiceFileField
               owner={owner}
               file={file}
-              onChange={(f) => {
+              onChange={(f, info) => {
                 setFile(f);
+                setRead(f && info !== undefined ? { info } : null);
+                if (info?.number && !number.trim()) setNumber(info.number);
                 void onSaved();
               }}
+            />
+          )}
+          {read && (
+            <NfseCheck
+              info={read.info}
+              number={number}
+              onUseNumber={setNumber}
+              expectedDoc={row.clients?.cpf ?? null}
+              expectedName={row.clients?.name ?? null}
+              expectedAmount={row.amount}
+              itemLabel={row.kind === "vale" ? "desta venda de vale" : "deste atendimento"}
             />
           )}
           {file && whatsapp && (
@@ -1113,6 +1136,74 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceItem | null;
         </div>
       )}
     </Sheet>
+  );
+}
+
+/** "102.487.754-05" ou "68.725.471/0001-09" */
+function formatDoc(digits: string) {
+  if (digits.length === 14) return `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}/${digits.slice(8, 12)}-${digits.slice(12)}`;
+  return formatCpf(digits);
+}
+
+/** Resultado da leitura do PDF: o que foi lido e o que não bate com o item */
+function NfseCheck({
+  info,
+  number,
+  onUseNumber,
+  expectedDoc = null,
+  expectedName = null,
+  expectedAmount,
+  itemLabel,
+}: {
+  info: NfseInfo | null;
+  number: string;
+  onUseNumber: (n: string) => void;
+  expectedDoc?: string | null;
+  expectedName?: string | null;
+  expectedAmount: number;
+  itemLabel: string;
+}) {
+  if (!info) {
+    return <p className="-mt-2 rounded-xl bg-muted/70 px-3.5 py-2.5 text-sm text-muted-foreground">Não consegui ler este PDF. Digite o número da nota.</p>;
+  }
+  const typed = number.trim().replace(/^0+/, "");
+  const otherNumber = info.number && typed && typed !== info.number;
+  const docDigits = expectedDoc ? cpfDigits(expectedDoc) : null;
+  const otherPerson = info.takerDoc && docDigits && info.takerDoc !== docDigits;
+  const otherAmount = info.amount !== null && Math.abs(info.amount - expectedAmount) > 0.009;
+  const read = [
+    info.number && `nº ${info.number}`,
+    info.issuedAt && `emitida em ${fmt(`${info.issuedAt}T00:00:00`, "dd/MM/yyyy")}`,
+    info.amount !== null && brl(info.amount),
+  ].filter(Boolean);
+  const warn = "rounded-xl border border-ochre/30 bg-ochre/15 px-3.5 py-2.5 text-sm text-foreground";
+
+  return (
+    <div className="-mt-2 space-y-2" aria-live="polite">
+      {read.length > 0 && (
+        <p className="flex items-start gap-1.5 text-sm text-primary">
+          <Check className="mt-0.5 h-4 w-4 shrink-0" /> Lido do PDF: {read.join(" · ")}
+        </p>
+      )}
+      {otherNumber && (
+        <div className={warn}>
+          O PDF é da nota nº {info.number}, mas o número digitado é {number.trim()}.{" "}
+          <button type="button" className="font-medium text-primary underline-offset-2 hover:underline" onClick={() => onUseNumber(info.number!)}>
+            Usar {info.number}
+          </button>
+        </div>
+      )}
+      {otherPerson && (
+        <p className={warn}>
+          A nota está no nome de {info.takerName ?? "outra pessoa"} ({formatDoc(info.takerDoc!)}), não de {expectedName ?? "quem está aqui"}. Confira se é o PDF certo.
+        </p>
+      )}
+      {otherAmount && (
+        <p className={warn}>
+          O valor da nota é {brl(info.amount!)} e o {itemLabel} é {brl(expectedAmount)}. Confira se é o PDF certo.
+        </p>
+      )}
+    </div>
   );
 }
 
