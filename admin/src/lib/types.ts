@@ -16,6 +16,8 @@ export type Settings = {
   monthly_goal: number;
   /** Nota fiscal: WhatsApp do contador e a partir de quando o painel acompanha as notas */
   accountant_whatsapp: string | null;
+  /** Pedido das notas: escolher a conversa na hora (ex.: grupo com o contador) em vez do número */
+  accountant_pick_chat: boolean;
   invoices_since: string | null; // "2026-12-07"
   /** Em nome de quem sai a nota do mês */
   month_invoice_name: string;

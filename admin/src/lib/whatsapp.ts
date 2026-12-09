@@ -1,9 +1,10 @@
 import { brl, firstName, fmt } from "./format";
 import { message } from "./messages";
 
-/** Link wa.me. Aceita números com ou sem 55, com ou sem máscara. */
+/** Link wa.me. Aceita números com ou sem 55, com ou sem máscara. Sem número, o WhatsApp pede para escolher a conversa (grupo ou contato). */
 export function waLink(phoneNumber: string | null | undefined, message: string) {
   const digits = (phoneNumber ?? "").replace(/\D/g, "");
+  if (!digits) return `https://wa.me/?text=${encodeURIComponent(message)}`;
   const full = digits.length <= 11 ? `55${digits}` : digits;
   return `https://wa.me/${full}?text=${encodeURIComponent(message)}`;
 }

@@ -1050,6 +1050,8 @@ create index if not exists appointments_invoice_idx on public.appointments (invo
 -- WhatsApp do contador e a partir de quando o painel acompanha as notas
 -- (atendimentos antes dessa data não entram em "A pedir")
 alter table public.settings add column if not exists accountant_whatsapp text;
+-- Pedido das notas: escolher a conversa na hora (ex.: grupo com o contador) em vez do número
+alter table public.settings add column if not exists accountant_pick_chat boolean not null default false;
 alter table public.settings add column if not exists invoices_since date not null default ((now() at time zone 'America/Sao_Paulo')::date);
 
 

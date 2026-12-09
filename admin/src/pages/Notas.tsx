@@ -398,7 +398,9 @@ export default function Notas() {
   const pageRows = listRows.slice((current - 1) * pageSize, current * pageSize);
 
   const chosen = rows.filter((a) => !a.invoice_status && selected.has(a.key) && toRequest.includes(a));
-  const accountant = settings.accountant_whatsapp;
+  // Para o contador: o número dele ou, se preferir, escolher a conversa na hora (grupo)
+  const accountant = settings.accountant_pick_chat ? null : settings.accountant_whatsapp;
+  const accountantReady = settings.accountant_pick_chat || !!settings.accountant_whatsapp;
   const message = accountantMessage(chosen.map((a) => ({ line: invoiceLine(a), amount: a.amount })));
   const customized = kind !== "todos" || extra !== "todas";
 
@@ -463,14 +465,14 @@ export default function Notas() {
     } else setIssuing(a);
   }
 
-  const sendDisabled = !accountant || chosen.length === 0 || busy;
+  const sendDisabled = !accountantReady || chosen.length === 0 || busy;
 
   const showSend = tab === "pedir" && toRequest.length > 0;
   const sendButton =
     sendDisabled ? (
       <Button className="w-full px-5" disabled>
         <Send className="h-4 w-4" />
-        {!accountant ? "Falta o WhatsApp do contador" : "Escolha os atendimentos"}
+        {!accountantReady ? "Falta o WhatsApp do contador" : "Escolha os atendimentos"}
       </Button>
     ) : (
       <a
@@ -775,7 +777,7 @@ export default function Notas() {
             <aside className="space-y-4 lg:sticky lg:top-6">
               {closeBanners.length > 0 && <div className="hidden space-y-3 lg:block">{closeBanners}</div>}
               <MonthTable rows={byMonth} />
-              <AccountantCard since={since} accountant={accountant} company={settings.month_invoice_name} onEdit={() => setSettingsOpen(true)} />
+              <AccountantCard since={since} accountant={accountant} pickChat={settings.accountant_pick_chat} company={settings.month_invoice_name} onEdit={() => setSettingsOpen(true)} />
               <Button variant="outline" className="w-full md:hidden" onClick={download}>
                 <Download className="h-4 w-4" /> Baixar planilha do período
               </Button>
@@ -795,7 +797,8 @@ export default function Notas() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         since={since}
-        accountant={accountant}
+        accountant={settings.accountant_whatsapp}
+        pickChat={settings.accountant_pick_chat}
         company={settings.month_invoice_name}
         onSaved={refreshSettings}
       />
@@ -805,6 +808,7 @@ export default function Notas() {
         rows={closingRows}
         company={settings.month_invoice_name}
         accountant={accountant}
+        accountantReady={accountantReady}
         onClose={() => setClosing(null)}
         onClosed={data.reload}
       />
@@ -1118,6 +1122,7 @@ function CloseMonthSheet({
   rows,
   company,
   accountant,
+  accountantReady,
   onClose,
   onClosed,
 }: {
@@ -1125,6 +1130,7 @@ function CloseMonthSheet({
   rows: InvoiceItem[];
   company: string;
   accountant: string | null;
+  accountantReady: boolean;
   onClose: () => void;
   onClosed: () => Promise<void>;
 }) {
@@ -1181,9 +1187,9 @@ function CloseMonthSheet({
       onClose={onClose}
       title={month ? `Fechar ${monthName(month)}` : "Fechar o mês"}
       footer={
-        !accountant || !chosen.length ? (
+        !accountantReady || !chosen.length ? (
           <Button className="w-full" disabled>
-            <Send className="h-4 w-4" /> {!accountant ? "Falta o WhatsApp do contador" : "Escolha os atendimentos"}
+            <Send className="h-4 w-4" /> {!accountantReady ? "Falta o WhatsApp do contador" : "Escolha os atendimentos"}
           </Button>
         ) : (
           <a
@@ -1651,8 +1657,20 @@ function NfseCheck({
 }
 
 /** Contador, data de início e nome da nota do mês (no computador fica ao lado; sem contador, aparece também no celular) */
-function AccountantCard({ since, accountant, company, onEdit }: { since: string; accountant: string | null; company: string; onEdit: () => void }) {
-  if (!accountant) {
+function AccountantCard({
+  since,
+  accountant,
+  pickChat,
+  company,
+  onEdit,
+}: {
+  since: string;
+  accountant: string | null;
+  pickChat: boolean;
+  company: string;
+  onEdit: () => void;
+}) {
+  if (!accountant && !pickChat) {
     return (
       <div className="rounded-2xl border border-ochre/40 bg-ochre/10 px-4 py-3.5 text-sm">
         <p className="font-medium">Falta o WhatsApp do contador</p>
@@ -1667,7 +1685,7 @@ function AccountantCard({ since, accountant, company, onEdit }: { since: string;
     <div className="hidden rounded-2xl border border-border/80 bg-card px-4 py-3.5 text-sm lg:block">
       <p className="font-medium">Contador</p>
       <p className="mt-0.5 text-muted-foreground">
-        {phone(accountant)} · desde {fmt(`${since}T00:00:00`, "dd/MM/yyyy")}
+        {pickChat ? "Conversa escolhida na hora" : phone(accountant ?? "")} · desde {fmt(`${since}T00:00:00`, "dd/MM/yyyy")}
       </p>
       <p className="text-muted-foreground">Nota do mês em nome de {company}</p>
       <button type="button" onClick={onEdit} className="mt-2 font-medium text-primary underline-offset-2 hover:underline">
@@ -1683,6 +1701,7 @@ function InvoiceSettingsSheet({
   onClose,
   since,
   accountant,
+  pickChat,
   company,
   onSaved,
 }: {
@@ -1690,10 +1709,12 @@ function InvoiceSettingsSheet({
   onClose: () => void;
   since: string;
   accountant: string | null;
+  pickChat: boolean;
   company: string;
   onSaved: () => Promise<void>;
 }) {
   const toast = useToast();
+  const [pick, setPick] = useState(pickChat);
   const [whats, setWhats] = useState("");
   const [from, setFrom] = useState(since);
   const [name, setName] = useState(company);
@@ -1702,14 +1723,15 @@ function InvoiceSettingsSheet({
 
   useEffect(() => {
     if (!open) return;
+    setPick(pickChat);
     setWhats(formatBrPhone(accountant ?? ""));
     setFrom(since);
     setName(company);
     setError(null);
-  }, [open, accountant, since, company]);
+  }, [open, accountant, pickChat, since, company]);
 
   async function save() {
-    if (whats && !isValidBrPhone(whats)) return setError("Confira o WhatsApp: DDD + celular, como (83) 99999-0000.");
+    if (!pick && whats && !isValidBrPhone(whats)) return setError("Confira o WhatsApp: DDD + celular, como (83) 99999-0000.");
     if (!from) return setError("Escolha a data.");
     if (name.trim().length < 2) return setError("Digite o nome que vai na nota do mês.");
     setSaving(true);
@@ -1718,7 +1740,7 @@ function InvoiceSettingsSheet({
       await run(
         supabase
           .from("settings")
-          .update({ accountant_whatsapp: whats ? brPhoneDigits(whats) : null, invoices_since: from, month_invoice_name: name.trim() })
+          .update({ accountant_pick_chat: pick, accountant_whatsapp: whats && isValidBrPhone(whats) ? brPhoneDigits(whats) : null, invoices_since: from, month_invoice_name: name.trim() })
           .eq("id", 1),
       );
       await onSaved();
@@ -1743,17 +1765,35 @@ function InvoiceSettingsSheet({
       }
     >
       <div className="space-y-4">
-        <Field label="WhatsApp do contador" hint="O pedido das notas vai para este número.">
-          <Input
-            type="tel"
-            inputMode="tel"
-            autoComplete="off"
-            value={whats}
-            onChange={(e) => setWhats(maskBrPhoneInput(e.target.value, whats))}
-            placeholder="(83) 99999-0000"
-            maxLength={20}
+        <div>
+          <p className="mb-1.5 text-sm font-medium text-foreground/80">Enviar o pedido das notas</p>
+          <Segmented
+            value={pick ? "escolher" : "numero"}
+            onChange={(v) => setPick(v === "escolher")}
+            options={[
+              { value: "numero", label: "Para o contador" },
+              { value: "escolher", label: "Escolher na hora" },
+            ]}
           />
-        </Field>
+          <p className="mt-1.5 text-sm text-muted-foreground">
+            {pick
+              ? "O WhatsApp abre com a mensagem pronta e você escolhe a conversa, por exemplo o grupo com o contador."
+              : "O WhatsApp abre direto na conversa com o contador."}
+          </p>
+        </div>
+        {!pick && (
+          <Field label="WhatsApp do contador" hint="O pedido das notas vai para este número.">
+            <Input
+              type="tel"
+              inputMode="tel"
+              autoComplete="off"
+              value={whats}
+              onChange={(e) => setWhats(maskBrPhoneInput(e.target.value, whats))}
+              placeholder="(83) 99999-0000"
+              maxLength={20}
+            />
+          </Field>
+        )}
         <Field label="Acompanhar desde" hint="Atendimentos antes dessa data não entram em “A pedir” (as notas antigas já foram pedidas do jeito de antes).">
           <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
         </Field>
