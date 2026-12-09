@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
-import { startOfMonth, subMonths } from "date-fns";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { endOfMonth, endOfYear, startOfMonth, startOfYear, subMonths } from "date-fns";
 import { Link } from "wouter";
-import { CalendarCheck, Check, ChevronLeft, ExternalLink, MessageCircle, Paperclip, Send, Settings2 } from "lucide-react";
+import { CalendarCheck, CalendarDays, Check, ChevronLeft, Download, ExternalLink, MessageCircle, Paperclip, Search, Send, Settings2, SlidersHorizontal } from "lucide-react";
 import { useConfirm } from "../components/Confirm";
+import { DataList, type DataColumn } from "../components/DataList";
 import { InvoiceFileField } from "../components/InvoiceFileField";
+import { Pagination } from "../components/Pagination";
 import { Sheet } from "../components/Sheet";
 import { useToast } from "../components/Toast";
-import { Button, ErrorBox, Field, Input, PageHeader, Segmented, Spinner, cx } from "../components/ui";
+import { Button, ErrorBox, Field, Input, PageHeader, Segmented, Select, Spinner, cx } from "../components/ui";
 import { useAppData } from "../lib/appData";
 import { friendlyError } from "../lib/errors";
 import {
@@ -58,7 +60,7 @@ export type InvoiceItem = {
   invoice_file: InvoiceFile | null;
 };
 
-type Tab = "pedir" | "pedidas" | "emitidas";
+type Tab = "pedir" | "pedidas" | "emitidas" | "todas";
 
 const CLIENT_COLS = "name, whatsapp, cpf, address_cep, address_street, address_number, address_complement, address_district, address_city, address_state";
 const FILE = `invoice_files(${INVOICE_FILE_COLS})`;
@@ -178,17 +180,85 @@ const monthOf = (a: { date: string }) => `${a.date.slice(0, 7)}-01`;
 const monthName = (month: string) => fmt(`${month}T00:00:00`, "MMMM");
 const monthLabel = (month: string) => cap(fmt(`${month}T00:00:00`, "MMMM 'de' yyyy"));
 
+/** Período da lista e dos totais */
+type PeriodKey = "mes" | "passado" | "3meses" | "ano" | "tudo" | "datas";
+type KindFilter = "todos" | "atendimento" | "vale" | "mes";
+type ExtraFilter = "todas" | "semcpf" | "comarquivo" | "semarquivo";
+/** Em que pé está a nota de um item */
+type Situation = "emitida" | "pedida" | "sem";
+
+const PERIODS: [PeriodKey, string][] = [
+  ["mes", "Este mês"],
+  ["passado", "Mês passado"],
+  ["3meses", "Últimos 3 meses"],
+  ["ano", "Este ano"],
+  ["tudo", "Tudo"],
+];
+const KINDS: [KindFilter, string][] = [
+  ["todos", "Todos"],
+  ["atendimento", "Atendimentos"],
+  ["vale", "Vales"],
+  ["mes", "Nota do mês"],
+];
+const EXTRAS: [ExtraFilter, string][] = [
+  ["todas", "Todas"],
+  ["semcpf", "Sem CPF"],
+  ["comarquivo", "Com arquivo"],
+  ["semarquivo", "Emitidas sem arquivo"],
+];
+
+function periodRange(p: PeriodKey, custom: { from: string; to: string }, since: string) {
+  const now = new Date();
+  const end = toDateInput(endOfMonth(now));
+  switch (p) {
+    case "mes":
+      return { from: toDateInput(startOfMonth(now)), to: end };
+    case "passado": {
+      const prev = subMonths(startOfMonth(now), 1);
+      return { from: toDateInput(prev), to: toDateInput(endOfMonth(prev)) };
+    }
+    case "3meses":
+      return { from: toDateInput(subMonths(startOfMonth(now), 2)), to: end };
+    case "ano":
+      return { from: toDateInput(startOfYear(now)), to: toDateInput(endOfYear(now)) };
+    case "tudo":
+      return { from: since, to: end };
+    case "datas":
+      return custom.from <= custom.to ? custom : { from: custom.to, to: custom.from };
+  }
+}
+
+/** Busca sem acento e sem diferença de maiúsculas */
+const plain = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+
+/** Lê tudo, de 1000 em 1000 (limite de linhas por consulta) */
+async function fetchAll<T>(make: () => { range: (from: number, to: number) => PromiseLike<{ data: unknown; error: unknown }> }): Promise<T[]> {
+  const out: T[] = [];
+  for (let i = 0; ; i += 1000) {
+    const chunk = await run<T[]>(make().range(i, i + 999));
+    out.push(...chunk);
+    if (chunk.length < 1000) return out;
+  }
+}
+
 /** Página Financeiro → Notas fiscais: pedir ao contador, registrar a nota e enviar à cliente */
 export default function Notas() {
   const toast = useToast();
   const { settings, refreshSettings } = useAppData();
   const since = settings.invoices_since ?? toDateInput(new Date());
   const [tab, setTab] = useState<Tab>("pedir");
+  const [period, setPeriod] = useState<PeriodKey>("3meses");
+  const [custom, setCustom] = useState(() => periodRange("3meses", { from: "", to: "" }, since));
+  const [kind, setKind] = useState<KindFilter>("todos");
+  const [extra, setExtra] = useState<ExtraFilter>("todas");
+  const [search, setSearch] = useState("");
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [issuing, setIssuing] = useState<InvoiceItem | null>(null);
   const [closing, setClosing] = useState<string | null>(null);
   const [issuingMonth, setIssuingMonth] = useState<InvoiceMonth | null>(null);
-  const [summaryMonth, setSummaryMonth] = useState<"atual" | "anterior">("atual");
   const [typingCpf, setTypingCpf] = useState<string | null>(null);
   const [cpf, setCpf] = useState("");
   const [busy, setBusy] = useState(false);
@@ -196,40 +266,48 @@ export default function Notas() {
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const currentMonth = toDateInput(startOfMonth(new Date()));
-  const previousMonth = toDateInput(subMonths(startOfMonth(new Date()), 1));
+  const range = periodRange(period, custom, since);
+  // Antes de "Notas desde" não há nota a controlar
+  const from = range.from > since ? range.from : since;
+  const to = range.to;
 
   const data = useLoad(async () => {
-    // Sem nota e pedidas: todas. Emitidas e nota do mês: do mês passado para cá (resumo e lista).
-    const recent = since > previousMonth ? since : previousMonth;
+    // Sem nota e pedidas: todas (pedir e fechar o mês). Emitidas e nota do mês: só as do período.
     const [open_, done, gifts, months] = await Promise.all([
-      run(invoiceQuery(since).or("invoice_status.is.null,invoice_status.eq.pedida").order("starts_at")),
-      run(invoiceQuery(recent).in("invoice_status", ["emitida", "mes"]).order("starts_at", { ascending: false }).limit(400)),
-      run(supabase.from("gift_cards").select(GIFT_SELECT).gte("paid_at", since).order("paid_at").limit(500)),
-      run(supabase.from("invoice_months").select(`*, invoice_file:${FILE}`).order("month", { ascending: false }).limit(24)),
+      fetchAll<InvoiceRow>(() => invoiceQuery(since).or("invoice_status.is.null,invoice_status.eq.pedida").order("starts_at")),
+      from <= to
+        ? fetchAll<InvoiceRow>(() => invoiceQuery(from).lte("starts_at", `${to}T23:59:59`).in("invoice_status", ["emitida", "mes"]).order("starts_at"))
+        : Promise.resolve([] as InvoiceRow[]),
+      fetchAll<GiftRow>(() => supabase.from("gift_cards").select(GIFT_SELECT).gte("paid_at", since).order("paid_at")),
+      run<InvoiceMonth[]>(supabase.from("invoice_months").select(`*, invoice_file:${FILE}`).order("month", { ascending: false }).limit(240)),
     ]);
-    const giftItems = (gifts as GiftRow[])
-      .map(fromGift)
-      .filter((i) => !i.invoice_status || i.invoice_status === "pedida" || i.date >= `${recent}T00:00:00`);
     const rows = [
       // Atendimento pago todo com vale não tem nota (saiu na venda do vale)
-      ...(open_ as InvoiceRow[]).map(fromAppointment).filter((i) => i.invoice_status || i.amount > 0),
-      ...(done as InvoiceRow[]).map(fromAppointment),
-      ...giftItems,
+      ...open_.map(fromAppointment).filter((i) => i.invoice_status || i.amount > 0),
+      ...done.map(fromAppointment),
+      ...gifts.map(fromGift),
     ].sort((x, y) => x.date.localeCompare(y.date));
-    return { rows, months: months as InvoiceMonth[] };
-  }, [since]);
+    return { rows, months };
+  }, [since, from, to]);
 
   const rows = useMemo(() => data.data?.rows ?? [], [data.data]);
-  const months = data.data?.months ?? [];
+  const months = useMemo(() => data.data?.months ?? [], [data.data]);
+  const monthByKey = useMemo(() => new Map(months.map((m) => [m.month, m])), [months]);
   const closed = new Set(months.map((m) => m.month));
-  // A pedir: mês atual e quem ficou fora de um mês já fechado
-  const toRequest = rows.filter((a) => !a.invoice_status && (monthOf(a) >= currentMonth || closed.has(monthOf(a))));
-  const requested = rows.filter((a) => a.invoice_status === "pedida");
-  const issued = rows.filter((a) => a.invoice_status === "emitida").reverse();
-  const monthsRequested = months.filter((m) => m.status === "pedida");
-  const monthsIssued = months.filter((m) => m.status === "emitida");
 
-  // Meses que já passaram e ainda não foram fechados (o mais antigo primeiro)
+  /** Emitida, pedida ou sem nota (quem está na nota do mês segue a nota do mês) */
+  const situation = (a: InvoiceItem): Situation =>
+    a.invoice_status === "emitida"
+      ? "emitida"
+      : a.invoice_status === "mes"
+        ? monthByKey.get(monthOf(a))?.status === "emitida" ? "emitida" : "pedida"
+        : a.invoice_status === "pedida"
+          ? "pedida"
+          : "sem";
+  const fileOf = (a: InvoiceItem) => (a.invoice_status === "mes" ? monthByKey.get(monthOf(a))?.invoice_file ?? null : a.invoice_file);
+  const numberOf = (a: InvoiceItem) => (a.invoice_status === "mes" ? monthByKey.get(monthOf(a))?.invoice_number ?? null : a.invoice_number);
+
+  // Meses que já passaram e ainda não foram fechados (o mais antigo primeiro), fora dos filtros
   const toClose = useMemo(() => {
     const map = new Map<string, InvoiceItem[]>();
     for (const a of rows) {
@@ -248,21 +326,81 @@ export default function Notas() {
     setSelected(new Set(data.data.rows.filter((a) => !a.invoice_status && a.clients?.cpf).map((a) => a.key)));
   }, [data.data]);
 
+  // Filtros mudaram: volta para a primeira página
+  useEffect(() => setPage(1), [tab, period, custom, kind, extra, search, pageSize]);
 
-  // Resumo do mês (pelo dia do atendimento): individuais, nota do mês e sem nota
-  const summary = useMemo(() => {
-    const m = summaryMonth === "atual" ? currentMonth : previousMonth;
-    const inMonth = rows.filter((a) => monthOf(a) === m);
-    const sum = (list: InvoiceItem[]) => list.reduce((s, a) => s + a.amount, 0);
-    const individuais = sum(inMonth.filter((a) => a.invoice_status === "emitida" || a.invoice_status === "pedida"));
-    const mes = sum(inMonth.filter((a) => a.invoice_status === "mes"));
-    const pedir = sum(inMonth.filter((a) => !a.invoice_status));
-    return { month: m, individuais, mes, pedir, total: individuais + mes + pedir };
-  }, [rows, summaryMonth, currentMonth, previousMonth]);
+  const q = plain(search.trim());
+  const filtered = useMemo(() => {
+    return rows.filter((a) => {
+      const day = a.date.slice(0, 10);
+      if (day < from || day > to) return false;
+      if (kind === "mes" ? a.invoice_status !== "mes" : kind !== "todos" && a.kind !== kind) return false;
+      if (extra === "semcpf" && a.clients?.cpf) return false;
+      if (extra === "comarquivo" && !fileOf(a)) return false;
+      if (extra === "semarquivo" && (situation(a) !== "emitida" || fileOf(a))) return false;
+      if (q && !plain(a.clients?.name ?? "").includes(q) && !(numberOf(a) ?? "").includes(q)) return false;
+      return true;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows, monthByKey, from, to, kind, extra, q]);
 
-  const chosen = toRequest.filter((a) => selected.has(a.key));
+  /** Notas do mês no período e nos filtros (aparecem como cartão em Pedidas, Emitidas e Todas) */
+  const monthCards = months.filter((m) => {
+    const last = toDateInput(endOfMonth(new Date(`${m.month}T00:00:00`)));
+    if (last < from || m.month > to) return false;
+    if (kind !== "todos" && kind !== "mes") return false;
+    if (extra === "semcpf") return false;
+    if (extra === "comarquivo" && !m.invoice_file) return false;
+    if (extra === "semarquivo" && (m.status !== "emitida" || m.invoice_file)) return false;
+    if (q && !(m.invoice_number ?? "").includes(q) && !plain(`nota do mes ${monthName(m.month)}`).includes(q)) return false;
+    return true;
+  });
+
+  // A pedir: mês atual e quem ficou fora de um mês já fechado
+  const toRequest = filtered.filter((a) => !a.invoice_status && (monthOf(a) >= currentMonth || closed.has(monthOf(a))));
+  const requested = filtered.filter((a) => a.invoice_status === "pedida").reverse();
+  const issued = filtered.filter((a) => a.invoice_status === "emitida").reverse();
+  const everything = [...filtered].reverse();
+  const monthsRequested = monthCards.filter((m) => m.status === "pedida");
+  const monthsIssued = monthCards.filter((m) => m.status === "emitida");
+
+  const totals = useMemo(() => {
+    const t = { total: 0, count: 0, emitida: 0, emitidaCount: 0, pedida: 0, pedidaCount: 0, sem: 0, semCount: 0 };
+    for (const a of filtered) {
+      const s = situation(a);
+      t.total += a.amount;
+      t.count++;
+      t[s === "emitida" ? "emitida" : s === "pedida" ? "pedida" : "sem"] += a.amount;
+      t[s === "emitida" ? "emitidaCount" : s === "pedida" ? "pedidaCount" : "semCount"]++;
+    }
+    return t;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filtered, monthByKey]);
+
+  /** Mês a mês do período */
+  const byMonth = useMemo(() => {
+    const map = new Map<string, { month: string; total: number; emitida: number; pedida: number; sem: number }>();
+    for (const a of filtered) {
+      const m = monthOf(a);
+      const row = map.get(m) ?? { month: m, total: 0, emitida: 0, pedida: 0, sem: 0 };
+      row.total += a.amount;
+      row[situation(a)] += a.amount;
+      map.set(m, row);
+    }
+    return [...map.values()].sort((a, b) => b.month.localeCompare(a.month));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filtered, monthByKey]);
+
+  const listRows = tab === "pedir" ? toRequest : tab === "pedidas" ? requested : tab === "emitidas" ? issued : everything;
+  const listMonths = tab === "pedidas" ? monthsRequested : tab === "emitidas" ? monthsIssued : tab === "todas" ? monthCards : [];
+  const pages = Math.max(1, Math.ceil(listRows.length / pageSize));
+  const current = Math.min(page, pages);
+  const pageRows = listRows.slice((current - 1) * pageSize, current * pageSize);
+
+  const chosen = rows.filter((a) => !a.invoice_status && selected.has(a.key) && toRequest.includes(a));
   const accountant = settings.accountant_whatsapp;
   const message = accountantMessage(chosen.map((a) => ({ line: invoiceLine(a), amount: a.amount })));
+  const customized = kind !== "todos" || extra !== "todas";
 
   function toggle(id: string) {
     setSelected((cur) => {
@@ -271,6 +409,24 @@ export default function Notas() {
       else next.add(id);
       return next;
     });
+  }
+
+  function choosePeriod(p: PeriodKey) {
+    if (p === "datas") setCustom(range);
+    setPeriod(p);
+  }
+
+  function clearFilters() {
+    setPeriod("3meses");
+    setKind("todos");
+    setExtra("todas");
+    setSearch("");
+  }
+
+  function download() {
+    const items = [...filtered].reverse();
+    if (!items.length) return toast("Nada para baixar neste filtro.");
+    downloadInvoicesCsv(items, { situation, fileOf, numberOf, monthByKey }, `notas-fiscais_${from}_a_${to}.csv`);
   }
 
   /** O link do WhatsApp abre pelo próprio toque; aqui só marca como pedidas */
@@ -306,6 +462,13 @@ export default function Notas() {
     }
   }
 
+  function openItem(a: InvoiceItem) {
+    if (a.invoice_status === "mes") {
+      const m = monthByKey.get(monthOf(a));
+      if (m) setIssuingMonth(m);
+    } else setIssuing(a);
+  }
+
   const sendDisabled = !accountant || chosen.length === 0 || busy;
 
   const showSend = tab === "pedir" && toRequest.length > 0;
@@ -326,6 +489,41 @@ export default function Notas() {
         <Send className="h-4 w-4" /> Enviar {chosen.length} ao contador
       </a>
     );
+
+  const closeBanners = toClose.map((c) => (
+    <div key={c.month} className="rounded-2xl bg-forest px-4 py-3.5 text-white">
+      <p className="text-[0.68rem] uppercase tracking-[0.2em] text-[#C9C1B4]">Fechamento</p>
+      <p className="mt-1 text-sm leading-snug">
+        <strong className="font-medium">{monthLabel(c.month)}</strong> tem {countLabel(c.rows)} sem nota
+        individual, somando <strong className="font-medium">{brl(c.rows.reduce((s, a) => s + a.amount, 0))}</strong>.
+      </p>
+      <button
+        type="button"
+        onClick={() => setClosing(c.month)}
+        className="mt-2.5 inline-flex h-9 items-center gap-1.5 rounded-full bg-[#C9C1B4] px-3.5 text-sm font-medium text-forest hover:bg-[#d6cfc4]"
+      >
+        <CalendarCheck className="h-4 w-4" /> Fechar {monthName(c.month)}
+      </button>
+    </div>
+  ));
+
+  const pagination = listRows.length > pageSize || pageSize !== 20 ? (
+    <Pagination
+      page={current}
+      pageSize={pageSize}
+      total={listRows.length}
+      onPageChange={setPage}
+      onPageSizeChange={setPageSize}
+      itemLabel={listRows.length === 1 ? "item" : "itens"}
+    />
+  ) : null;
+
+  const empty = {
+    pedir: "Nenhuma nota para pedir neste período. Tudo em dia 🌿",
+    pedidas: "Nenhuma nota esperando o contador neste período.",
+    emitidas: "Nenhuma nota emitida neste período.",
+    todas: "Nada neste período.",
+  }[tab];
 
   return (
     <div className={cx(showSend && "pb-16 md:pb-0")}>
@@ -348,55 +546,103 @@ export default function Notas() {
         }
       />
 
+      {/* Filtros */}
+      <div className="space-y-2.5">
+        <div className="flex items-start gap-2">
+          <div className="no-scrollbar -mx-4 flex min-w-0 flex-1 gap-1.5 overflow-x-auto px-4 md:mx-0 md:flex-wrap md:px-0" role="radiogroup" aria-label="Período">
+            {[...PERIODS, ["datas", "Escolher datas"] as [PeriodKey, string]].map(([p, label]) => (
+              <FilterChip key={p} on={period === p} onClick={() => choosePeriod(p)}>
+                {p === "datas" && <CalendarDays className="h-3.5 w-3.5" />}
+                {label}
+              </FilterChip>
+            ))}
+          </div>
+          <Button variant="outline" size="sm" className="hidden shrink-0 md:inline-flex" onClick={download}>
+            <Download className="h-4 w-4" /> Baixar planilha
+          </Button>
+        </div>
+        {period === "datas" && <DateRange value={custom} onChange={setCustom} className="md:max-w-md" />}
+        <div className="flex gap-2">
+          <Select value={kind} onChange={(e) => setKind(e.target.value as KindFilter)} aria-label="Tipo" className="hidden w-44 md:block">
+            {KINDS.map(([v, label]) => <option key={v} value={v}>{v === "todos" ? "Tipo: todos" : label}</option>)}
+          </Select>
+          <Select value={extra} onChange={(e) => setExtra(e.target.value as ExtraFilter)} aria-label="Situação" className="hidden w-52 md:block">
+            {EXTRAS.map(([v, label]) => <option key={v} value={v}>{v === "todas" ? "Situação: todas" : label}</option>)}
+          </Select>
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input type="search" placeholder="Cliente ou nº da nota" value={search} onChange={(e) => setSearch(e.target.value)} className="pl-10" aria-label="Buscar cliente ou número da nota" />
+          </div>
+          <button
+            type="button"
+            onClick={() => setFiltersOpen(true)}
+            className={cx(
+              "relative flex h-11 shrink-0 items-center gap-1.5 rounded-xl border px-3.5 text-sm md:hidden",
+              customized ? "border-primary bg-primary/10 text-primary" : "border-input bg-card text-muted-foreground",
+            )}
+          >
+            <SlidersHorizontal className="h-4 w-4" /> Filtros
+            {customized && <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-primary" aria-hidden="true" />}
+          </button>
+        </div>
+        {customized && (
+          <p className="text-sm text-muted-foreground">
+            Mostrando{" "}
+            <strong className="font-medium text-foreground">
+              {[kind !== "todos" && KINDS.find(([v]) => v === kind)?.[1], extra !== "todas" && EXTRAS.find(([v]) => v === extra)?.[1]].filter(Boolean).join(" · ")}
+            </strong>
+            <button type="button" onClick={() => { setKind("todos"); setExtra("todas"); }} className="ml-2 font-medium text-primary underline-offset-2 hover:underline">
+              Limpar
+            </button>
+          </p>
+        )}
+      </div>
+
       {data.error ? (
         <ErrorBox message={data.error} onRetry={data.reload} />
       ) : !data.data ? (
         <Spinner />
       ) : (
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start lg:gap-6">
-          {/* Lado direito no computador; no celular vem antes da lista */}
-          <aside className="space-y-4 lg:sticky lg:top-6 lg:col-start-2 lg:row-start-1">
-            {toClose.map((c) => (
-              <div key={c.month} className="rounded-2xl bg-forest px-4 py-3.5 text-white">
-                <p className="text-[0.68rem] uppercase tracking-[0.2em] text-[#C9C1B4]">Fechamento</p>
-                <p className="mt-1 text-sm leading-snug">
-                  <strong className="font-medium">{monthLabel(c.month)}</strong> tem {countLabel(c.rows)} sem nota
-                  individual, somando <strong className="font-medium">{brl(c.rows.reduce((s, a) => s + a.amount, 0))}</strong>.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setClosing(c.month)}
-                  className="mt-2.5 inline-flex h-9 items-center gap-1.5 rounded-full bg-[#C9C1B4] px-3.5 text-sm font-medium text-forest hover:bg-[#d6cfc4]"
-                >
-                  <CalendarCheck className="h-4 w-4" /> Fechar {monthName(c.month)}
-                </button>
-              </div>
-            ))}
-            <MonthSummary {...summary} which={summaryMonth} onWhich={setSummaryMonth} previousMonth={previousMonth} currentMonth={currentMonth} />
-            <AccountantCard since={since} accountant={accountant} company={settings.month_invoice_name} onEdit={() => setSettingsOpen(true)} />
-          </aside>
+        <>
+          <Totals {...totals} from={from} to={to} />
 
-          <section className="min-w-0 space-y-4 lg:col-start-1 lg:row-start-1">
-            <div className="flex items-center gap-3">
-              <div className="min-w-0 flex-1">
-                <Segmented
-                  value={tab}
-                  onChange={setTab}
-                  options={[
-                    { value: "pedir", label: `A pedir${toRequest.length ? ` · ${toRequest.length}` : ""}` },
-                    { value: "pedidas", label: `Pedidas${requested.length + monthsRequested.length ? ` · ${requested.length + monthsRequested.length}` : ""}` },
-                    { value: "emitidas", label: "Emitidas" },
-                  ]}
-                />
+          <div className="mt-5 grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start lg:gap-6">
+            <section className={cx("min-w-0 space-y-4 transition-opacity", data.loading && "opacity-60")}>
+              {closeBanners.length > 0 && <div className="space-y-3 lg:hidden">{closeBanners}</div>}
+              <div>
+                <div>
+                  <Segmented
+                    value={tab}
+                    onChange={setTab}
+                    options={[
+                      { value: "pedir", label: <TabLabel label="A pedir" count={toRequest.length} /> },
+                      { value: "pedidas", label: <TabLabel label="Pedidas" count={requested.length + monthsRequested.length} /> },
+                      { value: "emitidas", label: <TabLabel label="Emitidas" count={issued.length + monthsIssued.length} /> },
+                      { value: "todas", label: "Todas" },
+                    ]}
+                  />
+                </div>
               </div>
-              {showSend && <div className="hidden shrink-0 md:block">{sendButton}</div>}
-            </div>
-            {tab === "pedir" &&
-              (toRequest.length === 0 ? (
-                <p className="py-6 text-center text-sm text-muted-foreground">Nenhuma nota para pedir. Tudo em dia 🌿</p>
-              ) : (
-                <ul className="divide-y divide-border/70 rounded-2xl border border-border/80">
-                  {toRequest.map((a) => {
+              {showSend && (
+                <div className="hidden items-center justify-between gap-3 md:flex">
+                  <p className="text-sm text-muted-foreground">
+                    {chosen.length} de {toRequest.length} marcada{toRequest.length > 1 ? "s" : ""} · {brl(chosen.reduce((t, a) => t + a.amount, 0))}
+                  </p>
+                  <div className="shrink-0">{sendButton}</div>
+                </div>
+              )}
+
+              {tab === "pedidas" && listRows.length + listMonths.length > 0 && (
+                <p className="text-sm text-muted-foreground">Quando o contador mandar a nota, toque nela para registrar o número.</p>
+              )}
+              {current === 1 && <MonthList months={listMonths} onOpen={setIssuingMonth} />}
+
+              {listRows.length + listMonths.length === 0 ? (
+                <p className="py-6 text-center text-sm text-muted-foreground">{empty}</p>
+              ) : tab === "pedir" ? (
+                <div className="overflow-hidden rounded-2xl border border-border/80">
+                  <ul className="divide-y divide-border/70">
+                  {pageRows.map((a) => {
                     const on = selected.has(a.key);
                     const noCpf = !a.clients?.cpf;
                     const noAddress = a.clients ? !hasFullAddress(a.clients) : true;
@@ -491,32 +737,32 @@ export default function Notas() {
                     );
                   })}
                 </ul>
-              ))}
+                  {pagination && <div className="border-t border-border/70">{pagination}</div>}
+                </div>
+              ) : listRows.length > 0 ? (
+                <DataList
+                  rows={pageRows}
+                  rowKey={(a) => a.key}
+                  columns={itemColumns(situation, numberOf, fileOf)}
+                  mobile={(a) => <ItemRow item={a} situation={situation(a)} number={numberOf(a)} file={fileOf(a)} />}
+                  onRowClick={openItem}
+                  footer={pagination}
+                />
+              ) : null}
 
-            {tab === "pedidas" &&
-              (requested.length + monthsRequested.length === 0 ? (
-                <p className="py-6 text-center text-sm text-muted-foreground">Nenhuma nota esperando o contador.</p>
-              ) : (
-                <>
-                  <p className="text-sm text-muted-foreground">Quando o contador mandar a nota, toque nela para registrar o número.</p>
-                  <MonthList months={monthsRequested} onOpen={setIssuingMonth} />
-                  {requested.length > 0 && <InvoiceList rows={requested} onOpen={setIssuing} />}
-                </>
-              ))}
+              {error && <p className="rounded-xl bg-danger/10 px-3.5 py-3 text-sm text-danger">{error}</p>}
+            </section>
 
-            {tab === "emitidas" &&
-              (issued.length + monthsIssued.length === 0 ? (
-                <p className="py-6 text-center text-sm text-muted-foreground">Nenhuma nota emitida nos últimos meses.</p>
-              ) : (
-                <>
-                  <MonthList months={monthsIssued} onOpen={setIssuingMonth} />
-                  {issued.length > 0 && <InvoiceList rows={issued} onOpen={setIssuing} />}
-                </>
-              ))}
-
-            {error && <p className="rounded-xl bg-danger/10 px-3.5 py-3 text-sm text-danger">{error}</p>}
-          </section>
-        </div>
+            <aside className="space-y-4 lg:sticky lg:top-6">
+              {closeBanners.length > 0 && <div className="hidden space-y-3 lg:block">{closeBanners}</div>}
+              <MonthTable rows={byMonth} />
+              <AccountantCard since={since} accountant={accountant} company={settings.month_invoice_name} onEdit={() => setSettingsOpen(true)} />
+              <Button variant="outline" className="w-full md:hidden" onClick={download}>
+                <Download className="h-4 w-4" /> Baixar planilha do período
+              </Button>
+            </aside>
+          </div>
+        </>
       )}
 
       {/* Celular: enviar ao contador fica fixo acima da barra de baixo */}
@@ -525,6 +771,46 @@ export default function Notas() {
           <div className="mx-auto max-w-lg rounded-full shadow-lg shadow-forest/25">{sendButton}</div>
         </div>
       )}
+
+      <Sheet
+        open={filtersOpen}
+        onClose={() => setFiltersOpen(false)}
+        title="Filtros"
+        footer={
+          <div className="space-y-2">
+            <Button className="w-full" onClick={() => setFiltersOpen(false)}>
+              Ver {filtered.length} {filtered.length === 1 ? "item" : "itens"}
+            </Button>
+            <Button variant="outline" className="w-full" onClick={download}>
+              <Download className="h-4 w-4" /> Baixar planilha
+            </Button>
+            <button type="button" onClick={clearFilters} className="block w-full py-1.5 text-center text-sm text-muted-foreground hover:text-foreground">
+              Limpar filtros
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-5">
+          <FilterGroup label="Período">
+            {[...PERIODS, ["datas", "Escolher datas"] as [PeriodKey, string]].map(([p, label]) => (
+              <FilterChip key={p} on={period === p} onClick={() => choosePeriod(p)}>{label}</FilterChip>
+            ))}
+          </FilterGroup>
+          <DateRange
+            value={range}
+            onChange={(v) => {
+              setCustom(v);
+              setPeriod("datas");
+            }}
+          />
+          <FilterGroup label="Tipo">
+            {KINDS.map(([v, label]) => <FilterChip key={v} on={kind === v} onClick={() => setKind(v)}>{label}</FilterChip>)}
+          </FilterGroup>
+          <FilterGroup label="Situação">
+            {EXTRAS.map(([v, label]) => <FilterChip key={v} on={extra === v} onClick={() => setExtra(v)}>{label}</FilterChip>)}
+          </FilterGroup>
+        </div>
+      </Sheet>
 
       <InvoiceSettingsSheet
         open={settingsOpen}
@@ -557,56 +843,274 @@ export default function Notas() {
   );
 }
 
-function MonthSummary({
-  individuais,
-  mes,
-  pedir,
+function TabLabel({ label, count }: { label: string; count: number }) {
+  return (
+    <span className="whitespace-nowrap">
+      {label}
+      {count > 0 && <span className="ml-1 text-xs tabular-nums opacity-70">{count}</span>}
+    </span>
+  );
+}
+
+function FilterChip({ on, onClick, children }: { on: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={on}
+      onClick={onClick}
+      className={cx(
+        "inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-sm transition-colors",
+        on ? "border-primary bg-primary font-medium text-primary-foreground" : "border-border bg-card text-muted-foreground hover:text-foreground",
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
+function FilterGroup({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div>
+      <p className="mb-2 text-sm text-muted-foreground">{label}</p>
+      <div className="flex flex-wrap gap-2" role="radiogroup" aria-label={label}>{children}</div>
+    </div>
+  );
+}
+
+function DateRange({ value, onChange, className }: { value: { from: string; to: string }; onChange: (v: { from: string; to: string }) => void; className?: string }) {
+  return (
+    <div className={cx("grid grid-cols-2 gap-2", className)}>
+      <Field label="De">
+        <Input type="date" value={value.from} onChange={(e) => e.target.value && onChange({ ...value, from: e.target.value })} />
+      </Field>
+      <Field label="Até">
+        <Input type="date" value={value.to} onChange={(e) => e.target.value && onChange({ ...value, to: e.target.value })} />
+      </Field>
+    </div>
+  );
+}
+
+/** Totais do período: faturado, com nota, pedidas e sem nota */
+function Totals({
   total,
-  which,
-  onWhich,
-  previousMonth,
-  currentMonth,
+  count,
+  emitida,
+  emitidaCount,
+  pedida,
+  pedidaCount,
+  sem,
+  semCount,
+  from,
+  to,
 }: {
-  individuais: number;
-  mes: number;
-  pedir: number;
   total: number;
-  which: "atual" | "anterior";
-  onWhich: (v: "atual" | "anterior") => void;
-  previousMonth: string;
-  currentMonth: string;
+  count: number;
+  emitida: number;
+  emitidaCount: number;
+  pedida: number;
+  pedidaCount: number;
+  sem: number;
+  semCount: number;
+  from: string;
+  to: string;
 }) {
   const pct = (v: number) => (total > 0 ? `${(v / total) * 100}%` : "0%");
+  const n = (v: number, one: string, many: string) => `${v} ${v === 1 ? one : many}`;
+  const cards = [
+    { label: "Faturado", value: total, hint: n(count, "item", "itens"), dot: null },
+    { label: "Com nota", value: emitida, hint: n(emitidaCount, "item", "itens"), dot: "bg-primary" },
+    { label: "Pedidas", value: pedida, hint: pedidaCount ? `${pedidaCount} esperando o contador` : "nenhuma", dot: "bg-ochre" },
+    { label: "Sem nota", value: sem, hint: semCount ? n(semCount, "a pedir", "a pedir") : "tudo pedido", dot: "bg-sand" },
+  ];
   return (
-    <div className="rounded-2xl border border-border/80 bg-card px-4 py-3.5">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex gap-1 rounded-full bg-muted p-0.5 text-sm">
-          {(["anterior", "atual"] as const).map((w) => (
-            <button
-              key={w}
-              type="button"
-              onClick={() => onWhich(w)}
-              aria-pressed={which === w}
-              className={cx("rounded-full px-2.5 py-1", which === w ? "bg-card font-medium shadow-sm" : "text-muted-foreground")}
-            >
-              {cap(monthName(w === "atual" ? currentMonth : previousMonth))}
-            </button>
-          ))}
-        </div>
-        <span className="whitespace-nowrap text-sm font-medium tabular-nums">{brl(total)}</span>
+    <div className="mt-4">
+      <p className="mb-2 text-xs text-muted-foreground">
+        {fmt(`${from}T00:00:00`, "dd/MM/yyyy")} a {fmt(`${to}T00:00:00`, "dd/MM/yyyy")}
+      </p>
+      <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
+        {cards.map((c) => (
+          <div key={c.label} className="rounded-2xl border border-border/80 bg-card px-3.5 py-3">
+            <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              {c.dot && <i className={cx("inline-block h-2 w-2 rounded-full", c.dot)} />}
+              {c.label}
+            </p>
+            <p className="mt-0.5 whitespace-nowrap font-serif text-2xl tabular-nums">{brl(c.value)}</p>
+            <p className="text-xs text-muted-foreground">{c.hint}</p>
+          </div>
+        ))}
       </div>
       <div className="mt-2.5 flex h-2 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-        <i className="block bg-primary" style={{ width: pct(individuais) }} />
-        <i className="block bg-marfim" style={{ width: pct(mes) }} />
-        <i className="block bg-taupe" style={{ width: pct(pedir) }} />
-      </div>
-      <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        <span><i className="mr-1 inline-block h-2 w-2 rounded-full bg-primary" />individuais {brl(individuais)}</span>
-        <span><i className="mr-1 inline-block h-2 w-2 rounded-full bg-marfim" />nota do mês {brl(mes)}</span>
-        <span><i className="mr-1 inline-block h-2 w-2 rounded-full bg-taupe" />sem nota {brl(pedir)}</span>
+        <i className="block bg-primary" style={{ width: pct(emitida) }} />
+        <i className="block bg-ochre" style={{ width: pct(pedida) }} />
+        <i className="block bg-sand" style={{ width: pct(sem) }} />
       </div>
     </div>
   );
+}
+
+/** Mês a mês do período: total, com nota, pedidas e sem nota */
+function MonthTable({ rows }: { rows: { month: string; total: number; emitida: number; pedida: number; sem: number }[] }) {
+  if (!rows.length) return null;
+  const sum = (k: "total" | "emitida" | "pedida" | "sem") => rows.reduce((s, r) => s + r[k], 0);
+  const cell = "px-1.5 py-2 text-right tabular-nums";
+  const money = (v: number) => (v ? Math.round(v).toLocaleString("pt-BR") : "—");
+  return (
+    <div>
+      <p className="mb-2 text-sm"><span className="font-medium">Mês a mês</span> <span className="text-muted-foreground">· em R$</span></p>
+      <div className="overflow-hidden rounded-2xl border border-border/80 bg-card">
+        <table className="w-full whitespace-nowrap text-xs">
+          <thead className="text-[0.65rem] uppercase tracking-[0.1em] text-muted-foreground">
+            <tr>
+              <th className="py-2 pl-3.5 pr-1.5 text-left font-medium">Mês</th>
+              <th className={cx(cell, "font-medium")}>Total</th>
+              <th className={cx(cell, "font-medium")}>C/ nota</th>
+              <th className={cx(cell, "font-medium")}>Pedidas</th>
+              <th className={cx(cell, "pr-3.5 font-medium")}>S/ nota</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border/70 border-t border-border/70">
+            {rows.map((r) => (
+              <tr key={r.month}>
+                <td className="whitespace-nowrap py-2 pl-3.5 pr-1.5">{cap(fmt(`${r.month}T00:00:00`, "MMM/yy"))}</td>
+                <td className={cell}>{money(r.total)}</td>
+                <td className={cell}>{money(r.emitida)}</td>
+                <td className={cell}>{money(r.pedida)}</td>
+                <td className={cx(cell, "pr-3.5", r.sem > 0 && "font-medium text-ochre")}>{money(r.sem)}</td>
+              </tr>
+            ))}
+            {rows.length > 1 && (
+              <tr className="font-semibold">
+                <td className="py-2 pl-3.5 pr-1.5">Total</td>
+                <td className={cell}>{money(sum("total"))}</td>
+                <td className={cell}>{money(sum("emitida"))}</td>
+                <td className={cell}>{money(sum("pedida"))}</td>
+                <td className={cx(cell, "pr-3.5")}>{money(sum("sem"))}</td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+const SITUATION_PILL: Record<Situation | "mes", { label: string; className: string }> = {
+  emitida: { label: "Emitida", className: "bg-primary/15 text-primary" },
+  pedida: { label: "Pedida", className: "bg-ochre/15 text-ochre" },
+  sem: { label: "Sem nota", className: "bg-muted text-muted-foreground" },
+  mes: { label: "Nota do mês", className: "bg-taupe/15 text-taupe" },
+};
+
+/** Selo e detalhe da nota: "Emitida · nº 31 · 09/12" */
+function NoteStatus({ item, situation, number, file }: { item: InvoiceItem; situation: Situation; number: string | null; file: InvoiceFile | null }) {
+  const pill = SITUATION_PILL[item.invoice_status === "mes" ? "mes" : situation];
+  const detail =
+    item.invoice_status === "mes"
+      ? situation === "emitida"
+        ? number ? `nº ${number}` : ""
+        : "pedida"
+      : situation === "emitida"
+        ? [number && `nº ${number}`, item.invoice_issued_at && fmt(`${item.invoice_issued_at}T00:00:00`, "dd/MM")].filter(Boolean).join(" · ")
+        : situation === "pedida"
+          ? item.invoice_requested_at ? `pedida ${fmt(`${item.invoice_requested_at}T00:00:00`, "dd/MM")}` : ""
+          : !item.clients?.cpf ? "sem CPF" : "";
+  return (
+    <span className="flex min-w-0 items-center gap-1.5 text-xs">
+      <span className={cx("shrink-0 rounded-full px-2 py-0.5 font-medium", pill.className)}>{pill.label}</span>
+      {file && <Paperclip className="h-3 w-3 shrink-0 text-primary" aria-label="Com arquivo" />}
+      {detail && <span className="truncate text-muted-foreground">{detail}</span>}
+    </span>
+  );
+}
+
+function itemColumns(
+  situation: (a: InvoiceItem) => Situation,
+  numberOf: (a: InvoiceItem) => string | null,
+  fileOf: (a: InvoiceItem) => InvoiceFile | null,
+): DataColumn<InvoiceItem>[] {
+  return [
+    { key: "data", header: "Data", width: "4.5rem", cell: (a) => <span className="tabular-nums">{fmt(a.date, "dd/MM/yy")}</span> },
+    {
+      key: "cliente",
+      header: "Cliente · serviço",
+      width: "minmax(0,1fr)",
+      cell: (a) => (
+        <>
+          <span className="block truncate font-medium">
+            {a.clients?.name ?? "Cliente"}
+            {a.kind === "vale" && <ValeTag />}
+          </span>
+          <span className="block truncate text-xs text-muted-foreground">{a.title}</span>
+        </>
+      ),
+    },
+    { key: "valor", header: <span className="block text-right">Valor</span>, width: "6.5rem", cell: (a) => <span className="block text-right tabular-nums">{brl(a.amount)}</span> },
+    { key: "nota", header: "Nota", width: "minmax(11rem,0.8fr)", cell: (a) => <NoteStatus item={a} situation={situation(a)} number={numberOf(a)} file={fileOf(a)} /> },
+  ];
+}
+
+/** Linha no celular */
+function ItemRow({ item: a, situation, number, file }: { item: InvoiceItem; situation: Situation; number: string | null; file: InvoiceFile | null }) {
+  return (
+    <span className="flex items-start gap-3">
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-medium">
+          {a.clients?.name ?? "Cliente"}
+          {a.kind === "vale" && <ValeTag />}
+        </span>
+        <span className="block truncate text-sm text-muted-foreground">
+          {a.title} · {fmt(a.date, "dd/MM")}
+        </span>
+        <span className="mt-1 block">
+          <NoteStatus item={a} situation={situation} number={number} file={file} />
+        </span>
+      </span>
+      <span className="shrink-0 tabular-nums">{brl(a.amount)}</span>
+    </span>
+  );
+}
+
+/** Planilha (CSV com ; e vírgula decimal, abre direto no Excel e no Google Planilhas) */
+function downloadInvoicesCsv(
+  items: InvoiceItem[],
+  { situation, fileOf, numberOf, monthByKey }: {
+    situation: (a: InvoiceItem) => Situation;
+    fileOf: (a: InvoiceItem) => InvoiceFile | null;
+    numberOf: (a: InvoiceItem) => string | null;
+    monthByKey: Map<string, InvoiceMonth>;
+  },
+  filename: string,
+) {
+  const day = (d: string | null | undefined) => (d ? fmt(`${d.slice(0, 10)}T00:00:00`, "dd/MM/yyyy") : "");
+  const cell = (v: string) => (/[;"\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+  const head = ["Data", "Tipo", "Cliente", "CPF", "Serviço", "Valor", "Situação", "Nº da nota", "Emitida em", "Pedida em", "Arquivo"];
+  const lines = items.map((a) => {
+    const s = situation(a);
+    const month = a.invoice_status === "mes" ? monthByKey.get(monthOf(a)) : undefined;
+    return [
+      day(a.date),
+      a.invoice_status === "mes" ? "Nota do mês" : a.kind === "vale" ? "Vale" : "Atendimento",
+      a.clients?.name ?? "",
+      a.clients?.cpf ? formatCpf(a.clients.cpf) : "",
+      a.title,
+      a.amount.toFixed(2).replace(".", ","),
+      s === "emitida" ? "Emitida" : s === "pedida" ? "Pedida" : "Sem nota",
+      numberOf(a) ?? "",
+      day(month ? month.issued_at : a.invoice_issued_at),
+      day(month ? month.requested_at : a.invoice_requested_at),
+      fileOf(a) ? "sim" : "",
+    ].map(cell).join(";");
+  });
+  const blob = new Blob([`﻿${[head.join(";"), ...lines].join("\r\n")}`], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function MonthList({ months, onOpen }: { months: InvoiceMonth[]; onOpen: (m: InvoiceMonth) => void }) {
@@ -896,37 +1400,6 @@ function MonthIssueSheet({ month, onClose, onSaved }: { month: InvoiceMonth | nu
         </div>
       )}
     </Sheet>
-  );
-}
-
-function InvoiceList({ rows, onOpen }: { rows: InvoiceItem[]; onOpen: (a: InvoiceItem) => void }) {
-  return (
-    <ul className="divide-y divide-border/70 rounded-2xl border border-border/80">
-      {rows.map((a) => (
-        <li key={a.key}>
-          <button type="button" onClick={() => onOpen(a)} className="flex w-full items-center gap-3 px-3.5 py-3 text-left hover:bg-muted/50">
-            <span className="min-w-0 flex-1">
-              <span className="block truncate font-medium">
-                {a.clients?.name ?? "Cliente"}
-                {a.kind === "vale" && <ValeTag />}
-              </span>
-              <span className="block truncate text-sm text-muted-foreground">
-                {a.title} · {fmt(a.date, "dd/MM")}
-              </span>
-              <span className={cx("block text-xs", a.invoice_file ? "text-primary" : "text-muted-foreground")}>
-                {a.invoice_file && <Paperclip className="mr-1 inline h-3 w-3 align-[-1px]" aria-label="Com arquivo" />}
-                {a.invoice_status === "emitida"
-                  ? `Nota${a.invoice_number ? ` nº ${a.invoice_number}` : ""}${a.invoice_issued_at ? ` · ${fmt(`${a.invoice_issued_at}T00:00:00`, "dd/MM")}` : ""}`
-                  : a.invoice_requested_at
-                    ? `Pedida em ${fmt(`${a.invoice_requested_at}T00:00:00`, "dd/MM")}`
-                    : "Pedida"}
-              </span>
-            </span>
-            <span className="shrink-0 tabular-nums">{brl(a.amount)}</span>
-          </button>
-        </li>
-      ))}
-    </ul>
   );
 }
 
