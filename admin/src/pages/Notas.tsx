@@ -6,9 +6,10 @@ import { useConfirm } from "../components/Confirm";
 import { DataList, type DataColumn } from "../components/DataList";
 import { InvoiceFileField } from "../components/InvoiceFileField";
 import { Pagination } from "../components/Pagination";
+import { MenuOption, MenuSection, Popover } from "../components/Popover";
 import { Sheet } from "../components/Sheet";
 import { useToast } from "../components/Toast";
-import { Button, ErrorBox, Field, Input, PageHeader, Segmented, Select, Spinner, cx } from "../components/ui";
+import { Button, ErrorBox, Field, Input, PageHeader, Segmented, Spinner, cx } from "../components/ui";
 import { useAppData } from "../lib/appData";
 import { friendlyError } from "../lib/errors";
 import {
@@ -252,7 +253,6 @@ export default function Notas() {
   const [kind, setKind] = useState<KindFilter>("todos");
   const [extra, setExtra] = useState<ExtraFilter>("todas");
   const [search, setSearch] = useState("");
-  const [filtersOpen, setFiltersOpen] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -416,12 +416,6 @@ export default function Notas() {
     setPeriod(p);
   }
 
-  function clearFilters() {
-    setPeriod("3meses");
-    setKind("todos");
-    setExtra("todas");
-    setSearch("");
-  }
 
   function download() {
     const items = [...filtered].reverse();
@@ -563,27 +557,52 @@ export default function Notas() {
         </div>
         {period === "datas" && <DateRange value={custom} onChange={setCustom} className="md:max-w-md" />}
         <div className="flex gap-2">
-          <Select value={kind} onChange={(e) => setKind(e.target.value as KindFilter)} aria-label="Tipo" className="hidden w-44 md:block">
-            {KINDS.map(([v, label]) => <option key={v} value={v}>{v === "todos" ? "Tipo: todos" : label}</option>)}
-          </Select>
-          <Select value={extra} onChange={(e) => setExtra(e.target.value as ExtraFilter)} aria-label="Situação" className="hidden w-52 md:block">
-            {EXTRAS.map(([v, label]) => <option key={v} value={v}>{v === "todas" ? "Situação: todas" : label}</option>)}
-          </Select>
           <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input type="search" placeholder="Cliente ou nº da nota" value={search} onChange={(e) => setSearch(e.target.value)} className="pl-10" aria-label="Buscar cliente ou número da nota" />
           </div>
-          <button
-            type="button"
-            onClick={() => setFiltersOpen(true)}
-            className={cx(
-              "relative flex h-11 shrink-0 items-center gap-1.5 rounded-xl border px-3.5 text-sm md:hidden",
-              customized ? "border-primary bg-primary/10 text-primary" : "border-input bg-card text-muted-foreground",
+          <Popover
+            className="w-64"
+            trigger={({ open, toggle }) => (
+              <button
+                type="button"
+                onClick={toggle}
+                aria-haspopup="menu"
+                aria-expanded={open}
+                aria-label="Filtrar"
+                title="Filtrar"
+                className={cx(
+                  "relative grid h-11 w-11 shrink-0 place-items-center rounded-xl border transition-colors",
+                  customized || open ? "border-primary bg-primary/10 text-primary" : "border-input bg-card text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <SlidersHorizontal className="h-[18px] w-[18px]" />
+                {customized && <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-primary" aria-hidden="true" />}
+              </button>
             )}
           >
-            <SlidersHorizontal className="h-4 w-4" /> Filtros
-            {customized && <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-primary" aria-hidden="true" />}
-          </button>
+            {(close) => (
+              <div role="menu">
+                <MenuSection title="Tipo">
+                  {KINDS.map(([v, label]) => (
+                    <MenuOption key={v} selected={kind === v} onSelect={() => { setKind(v); close(); }}>
+                      {kind === v && <Check className="mr-1.5 inline h-3.5 w-3.5" />}
+                      {label}
+                    </MenuOption>
+                  ))}
+                </MenuSection>
+                <div className="mx-2 my-1.5 border-t border-border" />
+                <MenuSection title="Situação">
+                  {EXTRAS.map(([v, label]) => (
+                    <MenuOption key={v} selected={extra === v} onSelect={() => { setExtra(v); close(); }}>
+                      {extra === v && <Check className="mr-1.5 inline h-3.5 w-3.5" />}
+                      {label}
+                    </MenuOption>
+                  ))}
+                </MenuSection>
+              </div>
+            )}
+          </Popover>
         </div>
         {customized && (
           <p className="text-sm text-muted-foreground">
@@ -772,46 +791,6 @@ export default function Notas() {
         </div>
       )}
 
-      <Sheet
-        open={filtersOpen}
-        onClose={() => setFiltersOpen(false)}
-        title="Filtros"
-        footer={
-          <div className="space-y-2">
-            <Button className="w-full" onClick={() => setFiltersOpen(false)}>
-              Ver {filtered.length} {filtered.length === 1 ? "item" : "itens"}
-            </Button>
-            <Button variant="outline" className="w-full" onClick={download}>
-              <Download className="h-4 w-4" /> Baixar planilha
-            </Button>
-            <button type="button" onClick={clearFilters} className="block w-full py-1.5 text-center text-sm text-muted-foreground hover:text-foreground">
-              Limpar filtros
-            </button>
-          </div>
-        }
-      >
-        <div className="space-y-5">
-          <FilterGroup label="Período">
-            {[...PERIODS, ["datas", "Escolher datas"] as [PeriodKey, string]].map(([p, label]) => (
-              <FilterChip key={p} on={period === p} onClick={() => choosePeriod(p)}>{label}</FilterChip>
-            ))}
-          </FilterGroup>
-          <DateRange
-            value={range}
-            onChange={(v) => {
-              setCustom(v);
-              setPeriod("datas");
-            }}
-          />
-          <FilterGroup label="Tipo">
-            {KINDS.map(([v, label]) => <FilterChip key={v} on={kind === v} onClick={() => setKind(v)}>{label}</FilterChip>)}
-          </FilterGroup>
-          <FilterGroup label="Situação">
-            {EXTRAS.map(([v, label]) => <FilterChip key={v} on={extra === v} onClick={() => setExtra(v)}>{label}</FilterChip>)}
-          </FilterGroup>
-        </div>
-      </Sheet>
-
       <InvoiceSettingsSheet
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
@@ -866,15 +845,6 @@ function FilterChip({ on, onClick, children }: { on: boolean; onClick: () => voi
     >
       {children}
     </button>
-  );
-}
-
-function FilterGroup({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div>
-      <p className="mb-2 text-sm text-muted-foreground">{label}</p>
-      <div className="flex flex-wrap gap-2" role="radiogroup" aria-label={label}>{children}</div>
-    </div>
   );
 }
 
