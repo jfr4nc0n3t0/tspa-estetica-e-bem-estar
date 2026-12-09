@@ -201,6 +201,18 @@ export const MESSAGES: MessageDef[] = [
     ],
   },
   {
+    key: "nota_enviar_vale",
+    group: "Nota fiscal",
+    title: "Enviar a nota da compra de vale-presente",
+    where: "Ao registrar a nota emitida de uma compra de vale, em Financeiro → Notas fiscais",
+    body: "Oi, {nome}! Aqui está a nota fiscal da sua compra de vale-presente de {data}[: {link}]\n\nObrigada pela confiança 🌿",
+    vars: [
+      NOME,
+      { name: "data", label: "data da compra", sample: "09/12" },
+      { name: "link", label: "link do PDF", sample: "https://…/nota.pdf" },
+    ],
+  },
+  {
     key: "site_whatsapp",
     group: "Site",
     title: "Botão de WhatsApp",

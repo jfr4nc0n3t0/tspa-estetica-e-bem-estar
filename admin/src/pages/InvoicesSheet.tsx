@@ -10,50 +10,148 @@ import { friendlyError } from "../lib/errors";
 import { brl, cap, cpfDigits, fmt, formatAddress, formatCpf, hasFullAddress, isValidCpf, phone, toDateInput } from "../lib/format";
 import { useLoad } from "../lib/hooks";
 import { run, supabase } from "../lib/supabase";
-import { APPOINTMENT_PAYMENT_LABEL, type Appointment, type ClientAddress, type InvoiceMonth } from "../lib/types";
-import { accountantMessage, cpfRequestMessage, invoiceToClientMessage, monthInvoiceMessage, waLink } from "../lib/whatsapp";
+import { APPOINTMENT_PAYMENT_LABEL, PAYMENT_LABEL, type Appointment, type ClientAddress, type GiftCard, type InvoiceMonth, type InvoiceStatus } from "../lib/types";
+import { accountantMessage, cpfRequestMessage, invoiceGiftToClientMessage, invoiceToClientMessage, monthInvoiceMessage, waLink } from "../lib/whatsapp";
 
-export type InvoiceRow = Appointment & { clients: ({ name: string; whatsapp: string | null; cpf: string | null } & ClientAddress) | null };
+type ClientInfo = { name: string; whatsapp: string | null; cpf: string | null } & ClientAddress;
+export type InvoiceRow = Appointment & { clients: ClientInfo | null; gift_cards: { code: string } | null };
+type GiftRow = GiftCard & { buyer: ClientInfo | null };
+
+/** Um item de nota: um atendimento (pelo que a cliente pagou além do vale) ou a venda de um vale */
+export type InvoiceItem = {
+  key: string;
+  kind: "atendimento" | "vale";
+  id: string;
+  clientId: string;
+  clients: ClientInfo | null;
+  title: string;
+  date: string; // "2026-12-09T10:00:00"
+  amount: number; // valor da nota
+  price: number;
+  giftAmount: number;
+  giftCode: string | null;
+  method: string | null;
+  invoice_status: InvoiceStatus | null;
+  invoice_requested_at: string | null;
+  invoice_number: string | null;
+  invoice_url: string | null;
+  invoice_issued_at: string | null;
+};
 
 type Tab = "pedir" | "pedidas" | "emitidas";
 
-const SELECT =
-  "*, clients(name, whatsapp, cpf, address_cep, address_street, address_number, address_complement, address_district, address_city, address_state)";
+const CLIENT_COLS = "name, whatsapp, cpf, address_cep, address_street, address_number, address_complement, address_district, address_city, address_state";
+const SELECT = `*, clients(${CLIENT_COLS}), gift_cards(code)`;
+const GIFT_SELECT = `*, buyer:clients!gift_cards_buyer_id_fkey(${CLIENT_COLS})`;
 
 /** Atendimentos que entram em "Notas fiscais": concluídos e pagos, a partir da data escolhida */
 function invoiceQuery(since: string) {
   return supabase.from("appointments").select(SELECT).eq("status", "concluido").eq("paid", true).gte("starts_at", `${since}T00:00:00`);
 }
 
+/** Atendimento: a nota é do que a cliente pagou além do vale (o vale já teve nota na venda) */
+function fromAppointment(a: InvoiceRow): InvoiceItem {
+  const price = Number(a.price);
+  const giftAmount = a.gift_card_id ? Math.min(Number(a.gift_amount), price) : 0;
+  const diff = price - giftAmount;
+  return {
+    key: a.id,
+    kind: "atendimento",
+    id: a.id,
+    clientId: a.client_id,
+    clients: a.clients,
+    title: a.service_name,
+    date: a.starts_at,
+    // Nota antiga de atendimento pago todo com vale (antes desta regra): mostra o preço
+    amount: diff > 0 || !a.invoice_status ? diff : price,
+    price,
+    giftAmount: diff > 0 ? giftAmount : 0,
+    giftCode: a.gift_cards?.code ?? null,
+    method: a.payment_method ? APPOINTMENT_PAYMENT_LABEL[a.payment_method] : null,
+    invoice_status: a.invoice_status,
+    invoice_requested_at: a.invoice_requested_at,
+    invoice_number: a.invoice_number,
+    invoice_url: a.invoice_url,
+    invoice_issued_at: a.invoice_issued_at,
+  };
+}
+
+/** Venda de vale: nota no nome de quem comprou, pelo valor pago */
+function fromGift(g: GiftRow): InvoiceItem {
+  const desc = g.description === "Valor livre" ? "valor livre" : g.description;
+  return {
+    key: `vale:${g.id}`,
+    kind: "vale",
+    id: g.id,
+    clientId: g.buyer_id,
+    clients: g.buyer,
+    title: `Vale-presente · ${desc}`,
+    date: `${g.paid_at}T00:00:00`,
+    amount: Number(g.amount),
+    price: Number(g.amount),
+    giftAmount: 0,
+    giftCode: g.code,
+    method: PAYMENT_LABEL[g.payment_method],
+    invoice_status: g.invoice_status,
+    invoice_requested_at: g.invoice_requested_at,
+    invoice_number: g.invoice_number,
+    invoice_url: g.invoice_url,
+    invoice_issued_at: g.invoice_issued_at,
+  };
+}
+
 /** Quantos faltam pedir (para o bloco no Financeiro) */
 export async function countInvoicesToRequest(since: string | null) {
   if (!since) return { count: 0, total: 0 };
-  const rows = (await run(
-    supabase
-      .from("appointments")
-      .select("price")
-      .eq("status", "concluido")
-      .eq("paid", true)
-      .is("invoice_status", null)
-      .gte("starts_at", `${since}T00:00:00`),
-  )) as { price: number }[];
-  return { count: rows.length, total: rows.reduce((s, r) => s + Number(r.price), 0) };
+  const [appts, gifts] = (await Promise.all([
+    run(
+      supabase
+        .from("appointments")
+        .select("price, gift_amount, gift_card_id")
+        .eq("status", "concluido")
+        .eq("paid", true)
+        .is("invoice_status", null)
+        .gte("starts_at", `${since}T00:00:00`),
+    ),
+    run(supabase.from("gift_cards").select("amount").is("invoice_status", null).gte("paid_at", since)),
+  ])) as [{ price: number; gift_amount: number; gift_card_id: string | null }[], { amount: number }[]];
+  const amounts = [
+    ...appts.map((a) => Number(a.price) - (a.gift_card_id ? Number(a.gift_amount) : 0)).filter((v) => v > 0),
+    ...gifts.map((g) => Number(g.amount)),
+  ];
+  return { count: amounts.length, total: amounts.reduce((s, v) => s + v, 0) };
 }
 
-/** Um atendimento no pedido ao contador: nome completo, CPF, endereço com CEP, serviço e valor */
-function invoiceLine(a: InvoiceRow) {
+/** Um item no pedido ao contador: nome completo, CPF, endereço com CEP, serviço e valor */
+function invoiceLine(a: InvoiceItem) {
   const c = a.clients;
   const address = c ? formatAddress(c) : "";
   return [
     `Nome: ${c?.name ?? "Cliente"}`,
     `CPF: ${c?.cpf ? formatCpf(c.cpf) : "não informado"}`,
     `Endereço: ${address || "não informado"}`,
-    `Serviço: ${a.service_name} (${fmt(a.starts_at, "dd/MM/yyyy")})`,
-    `Valor: ${brl(a.price)}`,
+    `Serviço: ${a.title} (${a.kind === "vale" ? "pago em " : ""}${fmt(a.date, "dd/MM/yyyy")})`,
+    `Valor: ${brl(a.amount)}${a.giftAmount > 0 ? ` (atendimento de ${brl(a.price)}; ${brl(a.giftAmount)} pagos com vale-presente)` : ""}`,
   ].join("\n");
 }
 
-const monthOf = (a: { starts_at: string }) => `${a.starts_at.slice(0, 7)}-01`;
+/** "3 atendimentos e 1 vale" */
+function countLabel(list: InvoiceItem[]) {
+  const a = list.filter((i) => i.kind === "atendimento").length;
+  const v = list.length - a;
+  const parts = [a ? `${a} atendimento${a > 1 ? "s" : ""}` : "", v ? `${v} vale${v > 1 ? "s" : ""}` : ""].filter(Boolean);
+  return parts.join(" e ") || "nenhum item";
+}
+
+/** Marca atendimentos e vendas de vale de uma vez (cada um na sua tabela) */
+async function updateItems(items: InvoiceItem[], patch: Record<string, string | null>) {
+  const appts = items.filter((i) => i.kind === "atendimento").map((i) => i.id);
+  const gifts = items.filter((i) => i.kind === "vale").map((i) => i.id);
+  if (appts.length) await run(supabase.from("appointments").update(patch).in("id", appts));
+  if (gifts.length) await run(supabase.from("gift_cards").update(patch).in("id", gifts));
+}
+
+const monthOf = (a: { date: string }) => `${a.date.slice(0, 7)}-01`;
 const monthName = (month: string) => fmt(`${month}T00:00:00`, "MMMM");
 const monthLabel = (month: string) => cap(fmt(`${month}T00:00:00`, "MMMM 'de' yyyy"));
 
@@ -63,7 +161,7 @@ export function InvoicesSheet({ open, onClose, onChanged }: { open: boolean; onC
   const since = settings.invoices_since ?? toDateInput(new Date());
   const [tab, setTab] = useState<Tab>("pedir");
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [issuing, setIssuing] = useState<InvoiceRow | null>(null);
+  const [issuing, setIssuing] = useState<InvoiceItem | null>(null);
   const [closing, setClosing] = useState<string | null>(null);
   const [issuingMonth, setIssuingMonth] = useState<InvoiceMonth | null>(null);
   const [summaryMonth, setSummaryMonth] = useState<"atual" | "anterior">("atual");
@@ -79,12 +177,22 @@ export function InvoicesSheet({ open, onClose, onChanged }: { open: boolean; onC
     if (!open) return null;
     // Sem nota e pedidas: todas. Emitidas e nota do mês: do mês passado para cá (resumo e lista).
     const recent = since > previousMonth ? since : previousMonth;
-    const [open_, done, months] = await Promise.all([
+    const [open_, done, gifts, months] = await Promise.all([
       run(invoiceQuery(since).or("invoice_status.is.null,invoice_status.eq.pedida").order("starts_at")),
       run(invoiceQuery(recent).in("invoice_status", ["emitida", "mes"]).order("starts_at", { ascending: false }).limit(400)),
+      run(supabase.from("gift_cards").select(GIFT_SELECT).gte("paid_at", since).order("paid_at").limit(500)),
       run(supabase.from("invoice_months").select("*").order("month", { ascending: false }).limit(24)),
     ]);
-    return { rows: [...(open_ as InvoiceRow[]), ...(done as InvoiceRow[])], months: months as InvoiceMonth[] };
+    const giftItems = (gifts as GiftRow[])
+      .map(fromGift)
+      .filter((i) => !i.invoice_status || i.invoice_status === "pedida" || i.date >= `${recent}T00:00:00`);
+    const rows = [
+      // Atendimento pago todo com vale não tem nota (saiu na venda do vale)
+      ...(open_ as InvoiceRow[]).map(fromAppointment).filter((i) => i.invoice_status || i.amount > 0),
+      ...(done as InvoiceRow[]).map(fromAppointment),
+      ...giftItems,
+    ].sort((x, y) => x.date.localeCompare(y.date));
+    return { rows, months: months as InvoiceMonth[] };
   }, [open, since]);
 
   const rows = useMemo(() => data.data?.rows ?? [], [data.data]);
@@ -93,13 +201,13 @@ export function InvoicesSheet({ open, onClose, onChanged }: { open: boolean; onC
   // A pedir: mês atual e quem ficou fora de um mês já fechado
   const toRequest = rows.filter((a) => !a.invoice_status && (monthOf(a) >= currentMonth || closed.has(monthOf(a))));
   const requested = rows.filter((a) => a.invoice_status === "pedida");
-  const issued = rows.filter((a) => a.invoice_status === "emitida");
+  const issued = rows.filter((a) => a.invoice_status === "emitida").reverse();
   const monthsRequested = months.filter((m) => m.status === "pedida");
   const monthsIssued = months.filter((m) => m.status === "emitida");
 
   // Meses que já passaram e ainda não foram fechados (o mais antigo primeiro)
   const toClose = useMemo(() => {
-    const map = new Map<string, InvoiceRow[]>();
+    const map = new Map<string, InvoiceItem[]>();
     for (const a of rows) {
       const m = monthOf(a);
       if (a.invoice_status || m >= currentMonth || closed.has(m)) continue;
@@ -113,7 +221,7 @@ export function InvoicesSheet({ open, onClose, onChanged }: { open: boolean; onC
   // Ao abrir: já marca quem tem CPF
   useEffect(() => {
     if (!open || !data.data) return;
-    setSelected(new Set(data.data.rows.filter((a) => !a.invoice_status && a.clients?.cpf).map((a) => a.id)));
+    setSelected(new Set(data.data.rows.filter((a) => !a.invoice_status && a.clients?.cpf).map((a) => a.key)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, data.data]);
 
@@ -129,16 +237,16 @@ export function InvoicesSheet({ open, onClose, onChanged }: { open: boolean; onC
   const summary = useMemo(() => {
     const m = summaryMonth === "atual" ? currentMonth : previousMonth;
     const inMonth = rows.filter((a) => monthOf(a) === m);
-    const sum = (list: InvoiceRow[]) => list.reduce((s, a) => s + Number(a.price), 0);
+    const sum = (list: InvoiceItem[]) => list.reduce((s, a) => s + a.amount, 0);
     const individuais = sum(inMonth.filter((a) => a.invoice_status === "emitida" || a.invoice_status === "pedida"));
     const mes = sum(inMonth.filter((a) => a.invoice_status === "mes"));
     const pedir = sum(inMonth.filter((a) => !a.invoice_status));
     return { month: m, individuais, mes, pedir, total: individuais + mes + pedir };
   }, [rows, summaryMonth, currentMonth, previousMonth]);
 
-  const chosen = toRequest.filter((a) => selected.has(a.id));
+  const chosen = toRequest.filter((a) => selected.has(a.key));
   const accountant = settings.accountant_whatsapp;
-  const message = accountantMessage(chosen.map((a) => ({ line: invoiceLine(a), amount: Number(a.price) })));
+  const message = accountantMessage(chosen.map((a) => ({ line: invoiceLine(a), amount: a.amount })));
 
   function toggle(id: string) {
     setSelected((cur) => {
@@ -151,12 +259,12 @@ export function InvoicesSheet({ open, onClose, onChanged }: { open: boolean; onC
 
   /** O link do WhatsApp abre pelo próprio toque; aqui só marca como pedidas */
   async function markRequested() {
-    const ids = chosen.map((a) => a.id);
-    if (!ids.length) return;
+    const n = chosen.length;
+    if (!n) return;
     setBusy(true);
     try {
-      await run(supabase.from("appointments").update({ invoice_status: "pedida", invoice_requested_at: toDateInput(new Date()) }).in("id", ids));
-      toast(`${ids.length} nota${ids.length > 1 ? "s" : ""} em “Pedidas”.`);
+      await updateItems(chosen, { invoice_status: "pedida", invoice_requested_at: toDateInput(new Date()) });
+      toast(`${n} nota${n > 1 ? "s" : ""} em “Pedidas”.`);
       await data.reload();
       onChanged();
     } catch (err) {
@@ -166,12 +274,12 @@ export function InvoicesSheet({ open, onClose, onChanged }: { open: boolean; onC
     }
   }
 
-  async function saveCpf(a: InvoiceRow) {
+  async function saveCpf(a: InvoiceItem) {
     if (!isValidCpf(cpf)) return setError("O CPF não confere. Veja se algum número foi digitado errado.");
     setBusy(true);
     setError(null);
     try {
-      await run(supabase.from("clients").update({ cpf }).eq("id", a.client_id));
+      await run(supabase.from("clients").update({ cpf }).eq("id", a.clientId));
       setTypingCpf(null);
       setCpf("");
       await data.reload();
@@ -222,8 +330,8 @@ export function InvoicesSheet({ open, onClose, onChanged }: { open: boolean; onC
               <div key={c.month} className="rounded-2xl bg-forest px-4 py-3.5 text-white">
                 <p className="text-[0.68rem] uppercase tracking-[0.2em] text-[#C9C1B4]">Fechamento</p>
                 <p className="mt-1 text-sm leading-snug">
-                  <strong className="font-medium">{monthLabel(c.month)}</strong> tem {c.rows.length} atendimento{c.rows.length > 1 ? "s" : ""} sem nota
-                  individual, somando <strong className="font-medium">{brl(c.rows.reduce((s, a) => s + Number(a.price), 0))}</strong>.
+                  <strong className="font-medium">{monthLabel(c.month)}</strong> tem {countLabel(c.rows)} sem nota
+                  individual, somando <strong className="font-medium">{brl(c.rows.reduce((s, a) => s + a.amount, 0))}</strong>.
                 </p>
                 <button
                   type="button"
@@ -253,18 +361,18 @@ export function InvoicesSheet({ open, onClose, onChanged }: { open: boolean; onC
               ) : (
                 <ul className="divide-y divide-border/70 rounded-2xl border border-border/80">
                   {toRequest.map((a) => {
-                    const on = selected.has(a.id);
+                    const on = selected.has(a.key);
                     const noCpf = !a.clients?.cpf;
                     const noAddress = a.clients ? !hasFullAddress(a.clients) : true;
                     return (
-                      <li key={a.id} className="px-3.5 py-3">
+                      <li key={a.key} className="px-3.5 py-3">
                         <div className="flex items-start gap-3">
                           <button
                             type="button"
                             role="checkbox"
                             aria-checked={on}
                             aria-label={`Incluir ${a.clients?.name ?? "cliente"}`}
-                            onClick={() => toggle(a.id)}
+                            onClick={() => toggle(a.key)}
                             className={cx(
                               "mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-md border-[1.5px]",
                               on ? "border-primary bg-primary text-primary-foreground" : "border-sand bg-card",
@@ -272,14 +380,22 @@ export function InvoicesSheet({ open, onClose, onChanged }: { open: boolean; onC
                           >
                             {on && <Check className="h-3.5 w-3.5" strokeWidth={3} />}
                           </button>
-                          <button type="button" className="min-w-0 flex-1 text-left" onClick={() => toggle(a.id)}>
-                            <span className="block truncate font-medium">{a.clients?.name ?? "Cliente"}</span>
-                            <span className="block text-sm text-muted-foreground">
-                              {a.service_name} · {fmt(a.starts_at, "dd/MM")}
-                              {a.payment_method && ` · ${APPOINTMENT_PAYMENT_LABEL[a.payment_method]}`}
+                          <button type="button" className="min-w-0 flex-1 text-left" onClick={() => toggle(a.key)}>
+                            <span className="block truncate font-medium">
+                              {a.clients?.name ?? "Cliente"}
+                              {a.kind === "vale" && <ValeTag />}
                             </span>
+                            <span className="block text-sm text-muted-foreground">
+                              {a.title} · {fmt(a.date, "dd/MM")}
+                              {a.method && ` · ${a.method}`}
+                            </span>
+                            {a.giftAmount > 0 && (
+                              <span className="block text-xs text-muted-foreground">
+                                {brl(a.price)} − {brl(a.giftAmount)} do vale{a.giftCode ? ` ${a.giftCode}` : ""}
+                              </span>
+                            )}
                           </button>
-                          <span className="shrink-0 tabular-nums">{brl(a.price)}</span>
+                          <span className="shrink-0 tabular-nums">{brl(a.amount)}</span>
                         </div>
                         {noAddress && (
                           <p className="ml-8 mt-1 text-xs text-muted-foreground">
@@ -288,7 +404,7 @@ export function InvoicesSheet({ open, onClose, onChanged }: { open: boolean; onC
                         )}
                         {noCpf && (
                           <div className="ml-8 mt-2">
-                            {typingCpf === a.id ? (
+                            {typingCpf === a.key ? (
                               <div className="flex flex-wrap items-center gap-2">
                                 <Input
                                   autoFocus
@@ -314,7 +430,7 @@ export function InvoicesSheet({ open, onClose, onChanged }: { open: boolean; onC
                                   type="button"
                                   className="font-medium text-primary hover:underline"
                                   onClick={() => {
-                                    setTypingCpf(a.id);
+                                    setTypingCpf(a.key);
                                     setCpf("");
                                     setError(null);
                                   }}
@@ -466,7 +582,7 @@ function MonthList({ months, onOpen }: { months: InvoiceMonth[]; onOpen: (m: Inv
             <span className="min-w-0 flex-1">
               <span className="block font-medium">Nota do mês · {monthName(m.month)}</span>
               <span className="block text-sm text-muted-foreground">
-                {m.appointments} atendimento{m.appointments === 1 ? "" : "s"}
+                {m.appointments} {m.appointments === 1 ? "item" : "itens"}
                 {m.status === "emitida"
                   ? `${m.invoice_number ? ` · nº ${m.invoice_number}` : ""}${m.issued_at ? ` · ${fmt(`${m.issued_at}T00:00:00`, "dd/MM")}` : ""}`
                   : ` · pedida em ${fmt(`${m.requested_at}T00:00:00`, "dd/MM")}`}
@@ -490,7 +606,7 @@ function CloseMonthSheet({
   onClosed,
 }: {
   month: string | null;
-  rows: InvoiceRow[];
+  rows: InvoiceItem[];
   company: string;
   accountant: string | null;
   onClose: () => void;
@@ -503,14 +619,14 @@ function CloseMonthSheet({
 
   useEffect(() => {
     if (!month) return;
-    setSelected(new Set(rows.map((a) => a.id)));
+    setSelected(new Set(rows.map((a) => a.key)));
     setError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [month]);
 
-  const chosen = rows.filter((a) => selected.has(a.id));
-  const total = chosen.reduce((s, a) => s + Number(a.price), 0);
-  const message = month ? monthInvoiceMessage(month, company, chosen.map((a) => ({ service: a.service_name, price: Number(a.price) }))) : "";
+  const chosen = rows.filter((a) => selected.has(a.key));
+  const total = chosen.reduce((s, a) => s + a.amount, 0);
+  const message = month ? monthInvoiceMessage(month, company, chosen.map((a) => ({ service: a.title, price: a.amount }))) : "";
 
   function toggle(id: string) {
     setSelected((cur) => {
@@ -526,7 +642,13 @@ function CloseMonthSheet({
     setBusy(true);
     setError(null);
     try {
-      await run(supabase.rpc("close_invoice_month", { p_month: month, p_ids: chosen.map((a) => a.id) }));
+      await run(
+        supabase.rpc("close_invoice_month", {
+          p_month: month,
+          p_ids: chosen.filter((a) => a.kind === "atendimento").map((a) => a.id),
+          p_gift_ids: chosen.filter((a) => a.kind === "vale").map((a) => a.id),
+        }),
+      );
       toast(`${cap(monthName(month))} fechado. A nota do mês está em “Pedidas”.`);
       await onClosed();
       onClose();
@@ -572,10 +694,10 @@ function CloseMonthSheet({
           </p>
           <ul className="divide-y divide-border/70 rounded-2xl border border-border/80">
             {rows.map((a) => {
-              const on = selected.has(a.id);
+              const on = selected.has(a.key);
               return (
-                <li key={a.id}>
-                  <button type="button" onClick={() => toggle(a.id)} role="checkbox" aria-checked={on} className="flex w-full items-start gap-3 px-3.5 py-3 text-left">
+                <li key={a.key}>
+                  <button type="button" onClick={() => toggle(a.key)} role="checkbox" aria-checked={on} className="flex w-full items-start gap-3 px-3.5 py-3 text-left">
                     <span
                       className={cx(
                         "mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-md border-[1.5px]",
@@ -585,22 +707,28 @@ function CloseMonthSheet({
                       {on && <Check className="h-3.5 w-3.5" strokeWidth={3} />}
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium">{a.clients?.name ?? "Cliente"}</span>
-                      <span className="block text-sm text-muted-foreground">
-                        {a.service_name} · {fmt(a.starts_at, "dd/MM")}
+                      <span className="block truncate font-medium">
+                        {a.clients?.name ?? "Cliente"}
+                        {a.kind === "vale" && <ValeTag />}
                       </span>
+                      <span className="block text-sm text-muted-foreground">
+                        {a.title} · {fmt(a.date, "dd/MM")}
+                      </span>
+                      {a.giftAmount > 0 && (
+                        <span className="block text-xs text-muted-foreground">
+                          {brl(a.price)} − {brl(a.giftAmount)} do vale
+                        </span>
+                      )}
                       {!on && <span className="block text-xs text-ochre">Fica de fora: espera a nota individual</span>}
                     </span>
-                    <span className="shrink-0 tabular-nums">{brl(a.price)}</span>
+                    <span className="shrink-0 tabular-nums">{brl(a.amount)}</span>
                   </button>
                 </li>
               );
             })}
           </ul>
           <div className="flex items-baseline justify-between border-t border-dashed border-border pt-3 text-sm">
-            <span>
-              {chosen.length} atendimento{chosen.length === 1 ? "" : "s"}
-            </span>
+            <span>{countLabel(chosen)}</span>
             <span className="font-semibold tabular-nums">{brl(total)}</span>
           </div>
           {error && <p className="rounded-xl bg-danger/10 px-3.5 py-3 text-sm text-danger">{error}</p>}
@@ -657,7 +785,7 @@ function MonthIssueSheet({ month, onClose, onSaved }: { month: InvoiceMonth | nu
     if (!month) return;
     const ok = await confirm({
       title: "Desfazer o fechamento?",
-      message: `Os ${month.appointments} atendimentos de ${monthName(month.month)} voltam a ficar sem nota e o mês aparece de novo para fechar.`,
+      message: `Os ${month.appointments} itens de ${monthName(month.month)} voltam a ficar sem nota e o mês aparece de novo para fechar.`,
       confirmLabel: "Desfazer",
       tone: "default",
     });
@@ -689,7 +817,7 @@ function MonthIssueSheet({ month, onClose, onSaved }: { month: InvoiceMonth | nu
       {month && (
         <div className="space-y-4">
           <p className="rounded-xl bg-muted/70 px-3.5 py-3 text-sm text-muted-foreground">
-            {month.appointments} atendimento{month.appointments === 1 ? "" : "s"} · {brl(month.total)} · no nome de {settings.month_invoice_name}
+            {month.appointments} {month.appointments === 1 ? "item" : "itens"} · {brl(month.total)} · no nome de {settings.month_invoice_name}
           </p>
           <Field label="Número da nota">
             <Input value={number} onChange={(e) => setNumber(e.target.value)} inputMode="numeric" maxLength={40} placeholder="Ex.: 1302" />
@@ -712,16 +840,19 @@ function MonthIssueSheet({ month, onClose, onSaved }: { month: InvoiceMonth | nu
   );
 }
 
-function InvoiceList({ rows, onOpen }: { rows: InvoiceRow[]; onOpen: (a: InvoiceRow) => void }) {
+function InvoiceList({ rows, onOpen }: { rows: InvoiceItem[]; onOpen: (a: InvoiceItem) => void }) {
   return (
     <ul className="divide-y divide-border/70 rounded-2xl border border-border/80">
       {rows.map((a) => (
-        <li key={a.id}>
+        <li key={a.key}>
           <button type="button" onClick={() => onOpen(a)} className="flex w-full items-center gap-3 px-3.5 py-3 text-left hover:bg-muted/50">
             <span className="min-w-0 flex-1">
-              <span className="block truncate font-medium">{a.clients?.name ?? "Cliente"}</span>
+              <span className="block truncate font-medium">
+                {a.clients?.name ?? "Cliente"}
+                {a.kind === "vale" && <ValeTag />}
+              </span>
               <span className="block truncate text-sm text-muted-foreground">
-                {a.service_name} · {fmt(a.starts_at, "dd/MM")}
+                {a.title} · {fmt(a.date, "dd/MM")}
               </span>
               <span className="block text-xs text-muted-foreground">
                 {a.invoice_status === "emitida"
@@ -731,7 +862,7 @@ function InvoiceList({ rows, onOpen }: { rows: InvoiceRow[]; onOpen: (a: Invoice
                     : "Pedida"}
               </span>
             </span>
-            <span className="shrink-0 tabular-nums">{brl(a.price)}</span>
+            <span className="shrink-0 tabular-nums">{brl(a.amount)}</span>
           </button>
         </li>
       ))}
@@ -740,7 +871,7 @@ function InvoiceList({ rows, onOpen }: { rows: InvoiceRow[]; onOpen: (a: Invoice
 }
 
 /** Registrar a nota que o contador mandou (ou corrigir uma emitida) */
-function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceRow | null; onClose: () => void; onSaved: () => Promise<void> }) {
+function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceItem | null; onClose: () => void; onSaved: () => Promise<void> }) {
   const toast = useToast();
   const [number, setNumber] = useState("");
   const [url, setUrl] = useState("");
@@ -758,12 +889,12 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceRow | null; 
   const validUrl = !cleanUrl || /^https?:\/\/\S+$/i.test(cleanUrl);
   const ready = number.trim().length > 0 && validUrl;
 
-  async function save(patch: Partial<Appointment>, message: string) {
+  async function save(patch: Record<string, string | null>, message: string) {
     if (!row) return;
     setSaving(true);
     setError(null);
     try {
-      await run(supabase.from("appointments").update(patch).eq("id", row.id));
+      await updateItems([row], patch);
       toast(message);
       await onSaved();
       onClose();
@@ -774,7 +905,7 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceRow | null; 
     }
   }
 
-  const issuePatch = (): Partial<Appointment> => ({
+  const issuePatch = (): Record<string, string | null> => ({
     invoice_status: "emitida",
     invoice_number: number.trim(),
     invoice_url: cleanUrl || null,
@@ -809,7 +940,12 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceRow | null; 
           {whatsapp &&
             (ready ? (
               <a
-                href={waLink(whatsapp, invoiceToClientMessage(row!.clients!.name, row!.starts_at, cleanUrl || null))}
+                href={waLink(
+                  whatsapp,
+                  row!.kind === "vale"
+                    ? invoiceGiftToClientMessage(row!.clients!.name, row!.date, cleanUrl || null)
+                    : invoiceToClientMessage(row!.clients!.name, row!.date, cleanUrl || null),
+                )}
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={() => save(issuePatch(), `Nota registrada e enviada para ${firstName}.`)}
@@ -830,7 +966,8 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceRow | null; 
           <div className="rounded-xl bg-muted/70 px-3.5 py-3 text-sm">
             <p className="font-medium">{row.clients?.name}</p>
             <p className="text-muted-foreground">
-              {row.service_name} · {fmt(row.starts_at, "dd/MM/yyyy")} · {brl(row.price)}
+              {row.title} · {fmt(row.date, "dd/MM/yyyy")} · {brl(row.amount)}
+              {row.giftAmount > 0 && ` (${brl(row.price)} − ${brl(row.giftAmount)} do vale)`}
             </p>
             <p className="text-muted-foreground">{row.clients?.cpf ? `CPF ${formatCpf(row.clients.cpf)}` : "Sem CPF no cadastro"}</p>
             {row.clients && formatAddress(row.clients) && <p className="text-muted-foreground">{formatAddress(row.clients)}</p>}
@@ -929,4 +1066,8 @@ function InvoiceSettings({ since, accountant, company, onSaved }: { since: strin
       </Button>
     </div>
   );
+}
+
+function ValeTag() {
+  return <span className="ml-1.5 inline-block rounded-full bg-ochre/15 px-1.5 py-px align-[1px] text-[0.68rem] font-medium text-ochre">vale</span>;
 }

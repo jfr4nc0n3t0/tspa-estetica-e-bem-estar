@@ -13,6 +13,23 @@ export function slotTimes(settings: Settings) {
   return list;
 }
 
+/**
+ * Fim da grade da agenda (minutos do dia): o fechamento, ou mais tarde se algum
+ * atendimento termina depois dele. Também devolve os horários extras (depois do fechamento).
+ */
+export function gridEnd(settings: Settings, appointments: Pick<Appointment, "starts_at" | "ends_at" | "status">[]) {
+  const close = timeToMinutes(settings.close_time);
+  let end = close;
+  for (const a of appointments) {
+    if (a.status === "cancelado" || a.ends_at.slice(0, 10) !== a.starts_at.slice(0, 10)) continue;
+    end = Math.max(end, Number(a.ends_at.slice(11, 13)) * 60 + Number(a.ends_at.slice(14, 16)));
+  }
+  end = Math.ceil(end / SLOT_MINUTES) * SLOT_MINUTES;
+  const extra: string[] = [];
+  for (let m = close; m < end; m += SLOT_MINUTES) extra.push(minutesToTime(m));
+  return { end, extra };
+}
+
 export function buildRange(date: string, time: string, durationMin: number) {
   const start = parseISO(`${date}T${time}:00`);
   const end = addMinutes(start, durationMin);
@@ -48,10 +65,10 @@ export function findConflict(
   const startDay = candidate.starts_at.slice(0, 10);
   const endDay = candidate.ends_at.slice(0, 10);
   const startTime = candidate.starts_at.slice(11, 16);
-  const endTime = candidate.ends_at.slice(11, 16);
   const open = settings.open_time.slice(0, 5);
   const close = settings.close_time.slice(0, 5);
-  if (startDay !== endDay || startTime < open || endTime > close) {
+  // Começa dentro do horário de funcionamento; pode terminar depois do fechamento (no mesmo dia)
+  if (startDay !== endDay || startTime < open || startTime >= close) {
     return `Fora do horário de funcionamento (${open} às ${close}).`;
   }
 

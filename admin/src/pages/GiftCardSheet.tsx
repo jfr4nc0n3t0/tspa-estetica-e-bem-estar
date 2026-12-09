@@ -9,12 +9,14 @@ import { friendlyError } from "../lib/errors";
 import { UserRound, X } from "lucide-react";
 import { useLocation } from "wouter";
 import { brl, fmt, nameKey, normalize, phone, phoneKey, toDateInput } from "../lib/format";
+import { formatServiceCounts } from "../lib/giftCards";
 import { run, supabase } from "../lib/supabase";
-import { GIFT_VALID_DAYS, PAYMENT_LABEL, comboPrices, comboTotal, type GiftCard, type GiftCardUsage } from "../lib/types";
+import { GIFT_VALID_DAYS, PAYMENT_LABEL, comboTotal, type GiftCard, type GiftCardUsage } from "../lib/types";
 
 type Method = GiftCard["payment_method"];
 const METHODS: Method[] = ["pix", "credito", "debito", "dinheiro"];
 const FREE_VALUE = "Valor livre";
+const MAX_EACH = 50;
 
 type RecipientOption = { id: string; name: string; whatsapp: string | null };
 
@@ -54,6 +56,10 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId: fixedBuyerId, b
   const [newWhatsapp, setNewWhatsapp] = useState("");
   const [mode, setMode] = useState<"cuidados" | "valor">("cuidados");
   const [picked, setPicked] = useState<string[]>([]);
+  // Quantidade de cada cuidado (2× Massagem + 3× Head Spa)
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  // Uma pessoa (presente para alguém) ou para distribuir (sem dono: cada agendamento desconta, de quem for)
+  const [shared, setShared] = useState(false);
   const [description, setDescription] = useState("");
   const [amount, setAmount] = useState("");
   const [amountTouched, setAmountTouched] = useState(false);
@@ -84,7 +90,13 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId: fixedBuyerId, b
       setQuery(gift.recipient_id ? "" : gift.recipient_name ?? "");
       const free = gift.description === FREE_VALUE;
       setMode(free ? "valor" : "cuidados");
-      setPicked([]);
+      // Cuidados guardados no vale: já marcados, com a quantidade de cada
+      const stored = (gift.service_ids ?? []).filter((id) => services.some((s) => s.id === id));
+      const c: Record<string, number> = {};
+      for (const id of stored) c[id] = (c[id] ?? 0) + 1;
+      setPicked([...new Set(stored)]);
+      setCounts(c);
+      setShared(gift.shared ?? false);
       setDescription(free ? "" : gift.description);
       setAmount(String(gift.amount));
       setAmountTouched(true);
@@ -97,6 +109,8 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId: fixedBuyerId, b
       setQuery("");
       setMode("cuidados");
       setPicked([]);
+      setCounts({});
+      setShared(false);
       setDescription("");
       setAmount("");
       setAmountTouched(false);
@@ -143,16 +157,33 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId: fixedBuyerId, b
 
   const active = services.filter((s) => s.active);
   const pickedServices = picked.map((id) => services.find((s) => s.id === id)).filter((s) => s !== undefined);
+  /** Cuidados com a repetição (o id uma vez por unidade), como o banco guarda */
+  const expandIds = (list: string[], c: Record<string, number>) => list.flatMap((id) => Array.from({ length: c[id] ?? 1 }, () => id));
+  const expandedIds = expandIds(picked, counts);
+  const expandedServices = expandedIds.map((id) => services.find((s) => s.id === id)).filter((s) => s !== undefined);
   const amountNum = Number(amount.replace(",", "."));
   const expiresAt = giftDate ? expiryFrom(giftDate) : null;
   const committed = gift ? Number(gift.used) + Number(gift.reserved) : 0;
 
+  function refresh(nextPicked: string[], nextCounts: Record<string, number>) {
+    const ids = expandIds(nextPicked, nextCounts);
+    const chosen = ids.map((x) => services.find((s) => s.id === x)).filter((s) => s !== undefined);
+    setDescription(formatServiceCounts(ids, services));
+    if (!amountTouched) setAmount(chosen.length ? String(comboTotal(chosen)) : "");
+  }
+
   function toggle(id: string) {
     const next = picked.includes(id) ? picked.filter((p) => p !== id) : [...picked, id];
+    const nextCounts = { ...counts, [id]: 1 };
     setPicked(next);
-    const chosen = next.map((x) => services.find((s) => s.id === x)).filter((s) => s !== undefined);
-    setDescription(chosen.map((s) => s.name).join(" + "));
-    if (!amountTouched) setAmount(chosen.length ? String(comboTotal(chosen)) : "");
+    setCounts(nextCounts);
+    refresh(next, nextCounts);
+  }
+
+  function setCount(id: string, n: number) {
+    const nextCounts = { ...counts, [id]: Math.max(1, Math.min(MAX_EACH, n)) };
+    setCounts(nextCounts);
+    refresh(picked, nextCounts);
   }
 
   async function save() {
@@ -168,23 +199,27 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId: fixedBuyerId, b
     if (gift && amountNum < committed) return setError(`Esse vale já tem ${brl(committed)} usados ou agendados.`);
     if (!paidAt || paidAt > today) return setError("Data do pagamento inválida.");
     if (!giftDate) return setError("Informe a data do presente.");
-    const typed = (recipientMode === "new" ? newName : query).trim().replace(/\s+/g, " ");
-    if (recipientMode === "new") {
+    const typed = shared ? "" : (recipientMode === "new" ? newName : query).trim().replace(/\s+/g, " ");
+    if (shared) {
+      // Para distribuir: sem dono
+    } else if (recipientMode === "new") {
       if (typed.length < 2) return setError("Digite o nome de quem vai receber.");
       if (newMatch) return setError(`${newMatch.client.name} já está cadastrada com esse ${newMatch.by === "whatsapp" ? "WhatsApp" : "nome"}. Use a cliente existente.`);
     } else if (!selected && typed && typed.length < 2) {
       return setError("Nome de quem vai receber muito curto.");
     }
 
-    if (askBuyer && buyerMode === "new" && recipientMode === "new" && nameKey(buyerNewName) === nameKey(newName)) {
+    if (!shared && askBuyer && buyerMode === "new" && recipientMode === "new" && nameKey(buyerNewName) === nameKey(newName)) {
       return setError("Quem comprou e quem recebe estão com o mesmo nome.");
     }
     const payload = {
       buyer_id: buyerId as string,
-      recipient_id: selected?.id ?? null,
-      recipient_name: selected?.name ?? (typed || null),
+      recipient_id: shared ? null : selected?.id ?? null,
+      recipient_name: shared ? null : selected?.name ?? (typed || null),
+      shared,
       description: finalDescription,
-      service_ids: mode === "valor" ? null : picked.length ? picked : gift?.service_ids ?? null,
+      service_ids: mode === "valor" ? null : expandedIds.length ? expandedIds : gift?.service_ids ?? null,
+      quantity: mode === "valor" ? 1 : Math.max(1, expandedIds.length || (gift?.service_ids?.length ?? 1)),
       amount: amountNum,
       paid_at: paidAt,
       payment_method: method,
@@ -207,7 +242,7 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId: fixedBuyerId, b
         createdBuyerId = created.id;
         payload.buyer_id = created.id;
       }
-      if (recipientMode === "new") {
+      if (!shared && recipientMode === "new") {
         const created = (await run(
           supabase.from("clients").insert({ name: typed, whatsapp: newWhatsapp.replace(/\D/g, "") || null }).select("id").single(),
         )) as { id: string };
@@ -369,6 +404,24 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId: fixedBuyerId, b
       )}
       <div className="space-y-4">
         <div>
+          <p className="mb-1.5 text-sm font-medium text-foreground/80">Quem vai usar</p>
+          <Segmented
+            value={shared ? "distribuir" : "pessoa"}
+            onChange={(v) => setShared(v === "distribuir")}
+            options={[
+              { value: "pessoa", label: "Uma pessoa" },
+              { value: "distribuir", label: "Para distribuir" },
+            ]}
+          />
+          {shared && (
+            <p className="mt-1.5 text-xs text-muted-foreground">
+              Compra de cuidados para dar a várias pessoas. No agendamento de qualquer cliente, escolha o vale em “Usar vale”: cada atendimento desconta o que foi feito.
+            </p>
+          )}
+        </div>
+
+        {!shared && (
+        <div>
           <div className="mb-1.5 flex items-center justify-between">
             <span className="text-sm font-medium text-foreground/80">Para quem é</span>
             <button
@@ -444,6 +497,7 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId: fixedBuyerId, b
             </div>
           )}
         </div>
+        )}
 
         <div>
           <p className="mb-1.5 text-sm font-medium text-foreground/80">O presente</p>
@@ -463,7 +517,7 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId: fixedBuyerId, b
               <p className="mb-2 rounded-xl bg-muted/70 px-3.5 py-2.5 text-sm">{description}</p>
             )}
             <p className="mb-1.5 text-xs text-muted-foreground">
-              {gift ? "Toque para trocar os cuidados:" : "Toque nos cuidados do presente (pode marcar vários):"}
+              {gift ? "Toque para trocar os cuidados:" : "Toque nos cuidados do presente (pode marcar vários e escolher a quantidade de cada):"}
             </p>
             <div className="flex flex-wrap gap-2">
               {active.map((s) => {
@@ -487,9 +541,35 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId: fixedBuyerId, b
                 );
               })}
             </div>
-            {pickedServices.length > 1 && (
+            {pickedServices.length > 0 && (
+              <ul className="mt-3 divide-y divide-border/70 rounded-2xl border border-border/80 bg-card">
+                {pickedServices.map((sv) => {
+                  const n = counts[sv.id] ?? 1;
+                  return (
+                    <li key={sv.id} className="flex items-center gap-3 px-3.5 py-2">
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium">{sv.name}</span>
+                        <span className="block text-xs text-muted-foreground">
+                          {n} × {brl(sv.price)}
+                        </span>
+                      </span>
+                      <span className="flex shrink-0 items-center rounded-full border border-input">
+                        <button type="button" aria-label={`Menos um: ${sv.name}`} disabled={n <= 1} onClick={() => setCount(sv.id, n - 1)} className="grid h-8 w-9 place-items-center text-lg text-primary disabled:opacity-35">
+                          −
+                        </button>
+                        <span className="w-6 text-center text-sm font-medium tabular-nums" aria-live="polite">{n}</span>
+                        <button type="button" aria-label={`Mais um: ${sv.name}`} disabled={n >= MAX_EACH} onClick={() => setCount(sv.id, n + 1)} className="grid h-8 w-9 place-items-center text-lg text-primary disabled:opacity-35">
+                          +
+                        </button>
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {expandedServices.length > 1 && (
               <p className="mt-2 text-xs text-muted-foreground">
-                Soma: {comboPrices(pickedServices).map((p) => brl(p)).join(" + ")} = {brl(comboTotal(pickedServices))}
+                {formatServiceCounts(expandedIds, services)} = <strong className="font-medium text-foreground">{brl(comboTotal(expandedServices))}</strong>
               </p>
             )}
           </div>
@@ -522,7 +602,7 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId: fixedBuyerId, b
 
         <p className="rounded-xl bg-muted/70 px-3.5 py-3 text-xs text-muted-foreground">
           O valor entra no Financeiro uma vez, na data do pagamento, em “Vale-presente”. Cada atendimento pago com o vale
-          desconta do saldo e não gera nova entrada. Vale por {GIFT_VALID_DAYS} dias a partir da data do presente; se sobrar saldo, o dinheiro continua no caixa.
+          desconta do saldo e não gera nova entrada. A nota fiscal da venda fica em Financeiro → Notas fiscais, no nome de quem comprou. Vale por {GIFT_VALID_DAYS} dias a partir da data do presente; se sobrar saldo, o dinheiro continua no caixa.
         </p>
       </div>
       {error && <p className="mt-4 rounded-xl bg-danger/10 px-3.5 py-3 text-sm text-danger">{error}</p>}

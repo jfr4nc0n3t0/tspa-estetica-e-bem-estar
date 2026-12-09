@@ -24,7 +24,7 @@ import {
   comboTotal,
   comboPrices,
 } from "../lib/types";
-import { giftServiceIds, pendingGiftFor } from "../lib/giftCards";
+import { formatServiceCounts, giftRemainingIds, giftServiceIds, pendingGiftFor } from "../lib/giftCards";
 import { afterVisitMessage, confirmationMessage, cpfRequestMessage, reviewMessage, waLink } from "../lib/whatsapp";
 
 /** giftId: vale a usar (vindo de "Agendar o presente") */
@@ -344,7 +344,9 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     const chosen = defaults?.giftId ? giftCards.find((g) => g.id === defaults.giftId) : undefined;
     const g = chosen && chosen.state === "ativo" ? chosen : pendingGiftFor(giftCards, selectedClient, date);
     if (!g) return;
-    const ids = giftServiceIds(g, services);
+    // O que falta do vale (sem repetir: um de cada cuidado neste atendimento)
+    const left = giftRemainingIds(g);
+    const ids = [...new Set(left ?? giftServiceIds(g, services))].filter((id) => services.some((x) => x.id === id));
     let total = priceNum;
     if (ids.length && (serviceIds.length === 0 || !servicesTouched)) {
       applyServices(ids);
@@ -643,6 +645,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
             <Gift className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             <span>
               {selectedClient.name.split(" ")[0]} tem o vale <b className="font-mono font-medium">{usingGift.code}</b>
+              {(giftRemainingIds(usingGift)?.length ?? 0) > 0 && Number(usingGift.quantity) > 1 && `. Faltam ${formatServiceCounts(giftRemainingIds(usingGift)!, services, ", ")}`}
               {giftServiceIds(usingGift, services).length
                 ? ". Já colocamos os cuidados do presente e o desconto."
                 : ` de ${brl(giftRoom(usingGift))}. Escolha o serviço: o desconto entra sozinho.`}
@@ -739,7 +742,18 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
           <Field label="Data">
             <Input type="date" value={date} onChange={(e) => e.target.value && setDate(e.target.value)} />
           </Field>
-          <Field label="Hora" hint={`Termina às ${endTime}`}>
+          <Field
+            label="Hora"
+            hint={
+              endTime > settings.close_time.slice(0, 5) || endTime < time ? (
+                <span className="text-taupe">
+                  Termina às {endTime}, depois do fechamento ({settings.close_time.slice(0, 5)})
+                </span>
+              ) : (
+                `Termina às ${endTime}`
+              )
+            }
+          >
             <Select value={time} onChange={(e) => setTime(e.target.value)}>
               {times.map((t) => (
                 <option key={t} value={t}>

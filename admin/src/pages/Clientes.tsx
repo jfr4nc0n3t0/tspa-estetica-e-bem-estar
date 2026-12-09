@@ -573,15 +573,20 @@ function ClientSheet({
       .then((rows) => setPackages(rows as PackageUsage[]));
   }
 
-  function loadGifts(clientId: string) {
-    return run(
+  /** Vales que comprou, que recebeu e os que usou em algum atendimento (vale de várias pessoas) */
+  async function loadGifts(clientId: string) {
+    const usedIn = (await run(
+      supabase.from("appointments").select("gift_card_id").eq("client_id", clientId).not("gift_card_id", "is", null),
+    )) as { gift_card_id: string }[];
+    const ids = [...new Set(usedIn.map((a) => a.gift_card_id))];
+    const rows = await run(
       supabase
         .from("gift_card_usage")
         .select("*")
-        .or(`buyer_id.eq.${clientId},recipient_id.eq.${clientId}`)
+        .or([`buyer_id.eq.${clientId}`, `recipient_id.eq.${clientId}`, ...(ids.length ? [`id.in.(${ids.join(",")})`] : [])].join(","))
         .order("created_at", { ascending: false }),
-    )
-      .then((rows) => setGifts(rows as GiftCardUsage[]));
+    );
+    setGifts(rows as GiftCardUsage[]);
   }
 
   /** Avaliação no Google: registra que pedimos (ao abrir o WhatsApp) ou que ela avaliou */
@@ -961,11 +966,11 @@ function ClientSheet({
             <Plus className="h-4 w-4" /> Vender pacote
           </Button>
 
-          {(gifts ?? []).some((g) => g.recipient_id === client.id) && (
+          {(gifts ?? []).some((g) => g.recipient_id === client.id || (g.buyer_id !== client.id && g.recipient_id !== client.id)) && (
             <>
-              <p className="!mt-7 text-sm font-medium">Vales que recebeu</p>
+              <p className="!mt-7 text-sm font-medium">Vales que recebeu ou usou</p>
               {gifts!
-                .filter((g) => g.recipient_id === client.id)
+                .filter((g) => g.buyer_id !== client.id)
                 .map((g) => <GiftCardItem key={g.id} gift={g} buyer={null} onOpen={() => setEditingGift(g)} />)}
             </>
           )}
@@ -1167,7 +1172,7 @@ function GiftCardItem({ gift: g, buyer, onOpen }: { gift: GiftCardUsage; buyer: 
         </span>
         <span className="mt-1 block font-serif text-xl leading-tight">{g.description}</span>
         <span className={cx("mt-0.5 block text-sm", open ? "text-white/75" : "text-muted-foreground")}>
-          {!buyer ? `Presente de ${g.buyer_name}` : g.recipient_name ? `Para ${g.recipient_name}` : "Para quem: ainda não informado"}
+          {!buyer ? `Presente de ${g.buyer_name}` : g.shared ? "Para distribuir" : g.recipient_name ? `Para ${g.recipient_name}` : "Para quem: ainda não informado"}
         </span>
         <span className={cx("mt-2.5 flex items-baseline justify-between gap-2 text-xs", open ? "text-[#C9C1B4]" : "text-muted-foreground")}>
           <span>Vale até {day(g.expires_at)}</span>
@@ -1206,7 +1211,7 @@ function GiftHit({ gift: g, onOpen }: { gift: GiftCardUsage; onOpen: () => void 
       <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-primary/10 text-primary"><Gift className="h-4 w-4" /></span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm font-medium">
-          {g.recipient_name ?? "Sem nome"} · {g.description}
+          {g.shared ? "Para distribuir" : g.recipient_name ?? "Sem nome"} · {g.description}
         </span>
         <span className="block text-xs text-muted-foreground">
           <span className="font-mono">{g.code}</span> · presente de {g.buyer_name.split(" ")[0]} · vale até {fmt(`${g.expires_at}T00:00:00`, "dd/MM/yy")}

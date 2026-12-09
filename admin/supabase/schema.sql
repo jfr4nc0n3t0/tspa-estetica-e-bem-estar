@@ -215,9 +215,10 @@ begin
       using errcode = 'P0001';
   end if;
 
+  -- Começa dentro do horário de funcionamento; pode terminar depois do fechamento (mesmo dia)
   if new.ends_at::date <> new.starts_at::date
      or new.starts_at::time < s.open_time
-     or new.ends_at::time > s.close_time then
+     or new.starts_at::time >= s.close_time then
     raise exception 'Fora do horário de funcionamento (% às %).',
       to_char(s.open_time, 'HH24:MI'), to_char(s.close_time, 'HH24:MI')
       using errcode = 'P0001';
@@ -436,6 +437,25 @@ alter table public.gift_cards add column if not exists recipient_id uuid referen
 create index if not exists gift_cards_recipient_idx on public.gift_cards (recipient_id);
 -- Cuidados dados no vale (o agendamento já abre com eles)
 alter table public.gift_cards add column if not exists service_ids uuid[];
+-- Quantos cuidados o vale cobre (2× Massagem + 3× Head Spa = 5; service_ids repete o cuidado).
+alter table public.gift_cards add column if not exists quantity int not null default 1;
+alter table public.gift_cards drop constraint if exists gift_cards_quantity;
+alter table public.gift_cards add constraint gift_cards_quantity check (quantity between 1 and 100);
+-- Para distribuir: compra de cuidados para várias pessoas. Sem dono: cada agendamento desconta, de quem for.
+alter table public.gift_cards add column if not exists shared boolean not null default false;
+update public.gift_cards set quantity = cardinality(service_ids)
+ where service_ids is not null and cardinality(service_ids) > 1 and quantity = 1;
+
+-- Nota fiscal da venda do vale, no nome de quem comprou.
+-- O atendimento pago com vale só pede nota da diferença (preço − vale).
+alter table public.gift_cards add column if not exists invoice_status text;
+alter table public.gift_cards drop constraint if exists gift_cards_invoice_status;
+alter table public.gift_cards add constraint gift_cards_invoice_status check (invoice_status is null or invoice_status in ('pedida', 'emitida', 'mes'));
+alter table public.gift_cards add column if not exists invoice_requested_at date;
+alter table public.gift_cards add column if not exists invoice_number text check (invoice_number is null or char_length(invoice_number) <= 40);
+alter table public.gift_cards add column if not exists invoice_url text check (invoice_url is null or char_length(invoice_url) <= 500);
+alter table public.gift_cards add column if not exists invoice_issued_at date;
+
 
 -- Atendimento pago (todo ou em parte) com um vale
 alter table public.appointments add column if not exists gift_card_id uuid references public.gift_cards (id) on delete set null;
@@ -504,6 +524,9 @@ select
   coalesce(u.used, 0)::numeric(10,2) as used,
   coalesce(u.reserved, 0)::numeric(10,2) as reserved,
   greatest(g.amount - coalesce(u.used, 0) - coalesce(u.reserved, 0), 0)::numeric(10,2) as balance,
+  coalesce(u.sessions, 0)::int as sessions,
+  coalesce(us.used_service_ids, '{}') as used_service_ids,
+  coalesce(ub.used_by, '{}') as used_by,
   (case
      when coalesce(u.used, 0) >= g.amount then 'usado'
      when g.expires_at < (now() at time zone 'America/Sao_Paulo')::date then 'vencido'
@@ -514,10 +537,25 @@ join public.clients b on b.id = g.buyer_id
 left join lateral (
   select
     sum(a.gift_amount) filter (where a.status in ('concluido', 'faltou')) as used,
-    sum(a.gift_amount) filter (where a.status in ('agendado', 'confirmado')) as reserved
+    sum(a.gift_amount) filter (where a.status in ('agendado', 'confirmado')) as reserved,
+    count(*) filter (where a.status <> 'cancelado') as sessions
   from public.appointments a
   where a.gift_card_id = g.id
-) u on true;
+) u on true
+left join lateral (
+  -- Cuidados já feitos/agendados com o vale e quem usou
+  select
+    array_agg(x.sid) as used_service_ids
+  from public.appointments a
+  cross join lateral unnest(a.service_ids) as x(sid)
+  where a.gift_card_id = g.id and a.status <> 'cancelado'
+) us on true
+left join lateral (
+  select array_agg(distinct c.name order by c.name) as used_by
+  from public.appointments a
+  join public.clients c on c.id = a.client_id
+  where a.gift_card_id = g.id and a.status <> 'cancelado'
+) ub on true;
 
 -- Atendimento usando vale: confere validade e saldo
 create or replace function public.check_appointment_gift()
@@ -561,11 +599,12 @@ begin
     raise exception 'O vale % só tem R$ % de saldo.', g.code, replace(to_char(g.amount - taken, 'FM999990.00'), '.', ',')
       using errcode = 'P0001';
   end if;
-  -- Primeiro uso por outra pessoa: o vale passa a aparecer também na ficha dela
+  -- Primeiro uso por outra pessoa: o vale passa a aparecer também na ficha dela.
+  -- Vale "para distribuir" não fica preso a ninguém (cada agendamento desconta, de quem for).
   update public.gift_cards
   set recipient_id = new.client_id,
       recipient_name = coalesce(recipient_name, (select name from public.clients where id = new.client_id))
-  where id = new.gift_card_id and recipient_id is null and buyer_id <> new.client_id;
+  where id = new.gift_card_id and recipient_id is null and buyer_id <> new.client_id and not shared;
   return new;
 end;
 $$;
@@ -1160,8 +1199,56 @@ alter table public.appointments add constraint appointments_invoice_status check
 -- Nome que vai na nota do mês
 alter table public.settings add column if not exists month_invoice_name text not null default 'Thauany (TSpa)' check (char_length(month_invoice_name) between 2 and 120);
 
--- Fechar o mês: põe os atendimentos escolhidos na nota do mês (tudo de uma vez)
-create or replace function public.close_invoice_month(p_month date, p_ids uuid[])
+alter table public.gift_cards add column if not exists invoice_month date references public.invoice_months (month) on delete set null;
+-- gift_card_usage usa g.*: recriada para trazer as colunas da nota
+drop view if exists public.gift_card_usage;
+create view public.gift_card_usage
+with (security_invoker = true) as
+select
+  g.*,
+  b.name as buyer_name,
+  coalesce(u.used, 0)::numeric(10,2) as used,
+  coalesce(u.reserved, 0)::numeric(10,2) as reserved,
+  greatest(g.amount - coalesce(u.used, 0) - coalesce(u.reserved, 0), 0)::numeric(10,2) as balance,
+  coalesce(u.sessions, 0)::int as sessions,
+  coalesce(us.used_service_ids, '{}') as used_service_ids,
+  coalesce(ub.used_by, '{}') as used_by,
+  (case
+     when coalesce(u.used, 0) >= g.amount then 'usado'
+     when g.expires_at < (now() at time zone 'America/Sao_Paulo')::date then 'vencido'
+     else 'ativo'
+   end) as state
+from public.gift_cards g
+join public.clients b on b.id = g.buyer_id
+left join lateral (
+  select
+    sum(a.gift_amount) filter (where a.status in ('concluido', 'faltou')) as used,
+    sum(a.gift_amount) filter (where a.status in ('agendado', 'confirmado')) as reserved,
+    count(*) filter (where a.status <> 'cancelado') as sessions
+  from public.appointments a
+  where a.gift_card_id = g.id
+) u on true
+left join lateral (
+  -- Cuidados já feitos/agendados com o vale e quem usou
+  select
+    array_agg(x.sid) as used_service_ids
+  from public.appointments a
+  cross join lateral unnest(a.service_ids) as x(sid)
+  where a.gift_card_id = g.id and a.status <> 'cancelado'
+) us on true
+left join lateral (
+  select array_agg(distinct c.name order by c.name) as used_by
+  from public.appointments a
+  join public.clients c on c.id = a.client_id
+  where a.gift_card_id = g.id and a.status <> 'cancelado'
+) ub on true;
+
+grant select on public.gift_card_usage to authenticated, service_role;
+revoke all on public.gift_card_usage from anon;
+
+-- Fechar o mês: atendimentos (pelo valor sem o vale) e vendas de vale escolhidos vão para a nota do mês
+drop function if exists public.close_invoice_month(date, uuid[]);
+create or replace function public.close_invoice_month(p_month date, p_ids uuid[], p_gift_ids uuid[] default '{}')
 returns void
 language plpgsql
 set search_path = public
@@ -1169,6 +1256,8 @@ as $$
 declare
   v_total numeric(12,2);
   v_count int;
+  g_total numeric(12,2);
+  g_count int;
 begin
   if not public.is_admin() then
     raise exception 'Acesso negado';
@@ -1177,14 +1266,20 @@ begin
     raise exception 'Mês inválido';
   end if;
 
-  select coalesce(sum(price), 0), count(*) into v_total, v_count
+  select coalesce(sum(price - gift_amount), 0), count(*) into v_total, v_count
   from public.appointments
   where id = any (p_ids)
-    and status = 'concluido' and paid and invoice_status is null
+    and status = 'concluido' and paid and invoice_status is null and price > gift_amount
     and starts_at >= p_month and starts_at < (p_month + interval '1 month');
 
+  select coalesce(sum(amount), 0), count(*) into g_total, g_count
+  from public.gift_cards
+  where id = any (coalesce(p_gift_ids, '{}'))
+    and invoice_status is null
+    and paid_at >= p_month and paid_at < (p_month + interval '1 month');
+
   insert into public.invoice_months (month, total, appointments)
-  values (p_month, v_total, v_count)
+  values (p_month, v_total + g_total, v_count + g_count)
   on conflict (month) do update
     set total = public.invoice_months.total + excluded.total,
         appointments = public.invoice_months.appointments + excluded.appointments;
@@ -1192,12 +1287,18 @@ begin
   update public.appointments
      set invoice_status = 'mes', invoice_month = p_month
    where id = any (p_ids)
-     and status = 'concluido' and paid and invoice_status is null
+     and status = 'concluido' and paid and invoice_status is null and price > gift_amount
      and starts_at >= p_month and starts_at < (p_month + interval '1 month');
+
+  update public.gift_cards
+     set invoice_status = 'mes', invoice_month = p_month
+   where id = any (coalesce(p_gift_ids, '{}'))
+     and invoice_status is null
+     and paid_at >= p_month and paid_at < (p_month + interval '1 month');
 end;
 $$;
 
--- Desfazer o fechamento: os atendimentos voltam a ficar sem nota
+-- Desfazer o fechamento: atendimentos e vales voltam a ficar sem nota
 create or replace function public.reopen_invoice_month(p_month date)
 returns void
 language plpgsql
@@ -1210,9 +1311,13 @@ begin
   update public.appointments
      set invoice_status = null, invoice_month = null
    where invoice_month = p_month and invoice_status = 'mes';
+  update public.gift_cards
+     set invoice_status = null, invoice_month = null
+   where invoice_month = p_month and invoice_status = 'mes';
   delete from public.invoice_months where month = p_month;
 end;
 $$;
+
 
 -- Acesso: só o painel
 alter table public.invoice_months enable row level security;
@@ -1221,9 +1326,9 @@ create policy admin_all on public.invoice_months for all to authenticated
   using (public.is_admin()) with check (public.is_admin());
 revoke all on public.invoice_months from anon;
 grant select, insert, update, delete on public.invoice_months to authenticated, service_role;
-revoke all on function public.close_invoice_month(date, uuid[]) from public;
+revoke all on function public.close_invoice_month(date, uuid[], uuid[]) from public;
 revoke all on function public.reopen_invoice_month(date) from public;
-grant execute on function public.close_invoice_month(date, uuid[]) to authenticated;
+grant execute on function public.close_invoice_month(date, uuid[], uuid[]) to authenticated;
 grant execute on function public.reopen_invoice_month(date) to authenticated;
 
 -- ---------------------------------------------------------------------

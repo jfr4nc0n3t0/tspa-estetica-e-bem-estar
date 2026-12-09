@@ -200,6 +200,10 @@ export type GiftCard = {
   description: string; // "Head Spa Imersão + Massagem Relaxante" ou "Valor livre"
   /** Cuidados dados (vales antigos não têm: reconhecidos pelo nome na descrição) */
   service_ids: string[] | null;
+  /** Quantos cuidados o vale cobre (2× Massagem + 3× Head Spa = 5; service_ids repete o cuidado) */
+  quantity: number;
+  /** Para distribuir: sem dono, cada agendamento desconta, de quem for usar */
+  shared: boolean;
   amount: number;
   paid_at: string;
   payment_method: Exclude<PaymentMethod, "pacote">;
@@ -208,6 +212,13 @@ export type GiftCard = {
   notes: string | null;
   is_sample: boolean;
   created_at: string;
+  /** Nota fiscal da venda do vale (no nome de quem comprou) */
+  invoice_status: InvoiceStatus | null;
+  invoice_requested_at: string | null;
+  invoice_number: string | null;
+  invoice_url: string | null;
+  invoice_issued_at: string | null;
+  invoice_month: string | null;
 };
 
 /** Vale com o saldo (view gift_card_usage) */
@@ -216,6 +227,9 @@ export type GiftCardUsage = GiftCard & {
   used: number; // concluídos + faltas
   reserved: number; // agendados/confirmados
   balance: number;
+  sessions: number; // atendimentos com o vale (menos os cancelados)
+  used_service_ids: string[]; // cuidados já feitos ou agendados com o vale
+  used_by: string[]; // quem usou (nomes)
   state: "ativo" | "usado" | "vencido";
 };
 

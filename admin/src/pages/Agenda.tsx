@@ -19,7 +19,7 @@ import { useAppData } from "../lib/appData";
 import { brlRound, cap, durationBetween, fmt, minutesOfDay, timeToMinutes, toDateInput } from "../lib/format";
 import { useLoad } from "../lib/hooks";
 import { isPending, useNowTs } from "../lib/pending";
-import { slotTimes, SLOT_MINUTES } from "../lib/slots";
+import { gridEnd, slotTimes, SLOT_MINUTES } from "../lib/slots";
 import { run, supabase } from "../lib/supabase";
 import { ACTIVE_STATUSES, STATUS_LABEL, type Appointment, type Settings, type Status } from "../lib/types";
 import { AppointmentSheet, type AppointmentDefaults } from "./AppointmentSheet";
@@ -354,7 +354,10 @@ function WeekGrid({ weekStart, settings, appointments, onSlot, onOpen, onDay }: 
   const open = timeToMinutes(settings.open_time);
   const close = timeToMinutes(settings.close_time);
   const slots = slotTimes(settings);
-  const height = ((close - open) / SLOT_MINUTES) * WEEK_ROW;
+  // Atendimento que termina depois do fechamento: a grade se estende até ele (faixa listrada)
+  const { end, extra } = gridEnd(settings, appointments);
+  const height = ((end - open) / SLOT_MINUTES) * WEEK_ROW;
+  const afterTop = ((close - open) / SLOT_MINUTES) * WEEK_ROW;
   const days = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
 
   return (
@@ -379,7 +382,7 @@ function WeekGrid({ weekStart, settings, appointments, onSlot, onOpen, onDay }: 
 
       <div className="relative flex" style={{ height }}>
         <div className="w-12 shrink-0">
-          {slots.map((t) => (
+          {[...slots, ...extra].map((t) => (
             <div key={t} style={{ height: WEEK_ROW }} className="pr-1.5 pt-1 text-right text-[0.7rem] tabular-nums text-muted-foreground">
               {t.endsWith(":00") ? t : ""}
             </div>
@@ -403,6 +406,9 @@ function WeekGrid({ weekStart, settings, appointments, onSlot, onOpen, onDay }: 
                   aria-label={`Agendar ${fmt(d, "EEEE")} às ${t}`}
                 />
               ))}
+              {extra.length > 0 && (
+                <div className="blocked-stripes pointer-events-none absolute inset-x-0 bottom-0 border-t-2 border-taupe/50 opacity-60" style={{ top: afterTop }} />
+              )}
               {dayList.map((a) => {
                 const top = ((minutesOfDay(a.starts_at) - open) / SLOT_MINUTES) * WEEK_ROW;
                 const blockHeight = Math.max((durationBetween(a.starts_at, a.ends_at) / SLOT_MINUTES) * WEEK_ROW - 3, WEEK_ROW - 6);
@@ -645,7 +651,9 @@ function DayGrid({ day, settings, appointments, onSlot, onOpen }: {
   const open = timeToMinutes(settings.open_time);
   const close = timeToMinutes(settings.close_time);
   const slots = slotTimes(settings);
-  const height = ((close - open) / SLOT_MINUTES) * ROW;
+  const { end, extra } = gridEnd(settings, appointments);
+  const height = ((end - open) / SLOT_MINUTES) * ROW;
+  const afterTop = ((close - open) / SLOT_MINUTES) * ROW;
 
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
@@ -667,7 +675,7 @@ function DayGrid({ day, settings, appointments, onSlot, onOpen }: {
 
       <div className="relative flex" style={{ height }}>
         <div className="w-12 shrink-0">
-          {slots.map((t) => (
+          {[...slots, ...extra].map((t) => (
             <div key={t} style={{ height: ROW }} className="pr-1.5 pt-1 text-right text-[0.7rem] tabular-nums text-muted-foreground">
               {t.endsWith(":00") ? t : ""}
             </div>
@@ -694,6 +702,9 @@ function DayGrid({ day, settings, appointments, onSlot, onOpen }: {
                 />
               ))}
               {disabled && <div className="blocked-stripes pointer-events-none absolute inset-0 opacity-60" />}
+              {!disabled && extra.length > 0 && (
+                <div className="blocked-stripes pointer-events-none absolute inset-x-0 bottom-0 border-t-2 border-taupe/50 opacity-60" style={{ top: afterTop }} />
+              )}
 
               {appointments
                 .filter((a) => a.room === room)

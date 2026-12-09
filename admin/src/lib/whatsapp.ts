@@ -100,6 +100,10 @@ export function invoiceToClientMessage(name: string, startsAt: string, url: stri
   return message("nota_enviar_cliente", { nome: firstName(name), data: fmt(startsAt, "dd/MM"), link: url });
 }
 
+export function invoiceGiftToClientMessage(name: string, paidAt: string, url: string | null) {
+  return message("nota_enviar_vale", { nome: firstName(name), data: fmt(paidAt, "dd/MM"), link: url });
+}
+
 /** Nota do mês: serviços agrupados (mesmo serviço e valor) com quantidade e total */
 export function monthInvoiceMessage(monthStart: string, company: string, items: { service: string; price: number }[]) {
   const groups = new Map<string, { service: string; price: number; qty: number }>();

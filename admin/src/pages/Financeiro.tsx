@@ -310,7 +310,7 @@ export default function Financeiro() {
               <span className="min-w-0 flex-1">
                 <span className="block font-medium">
                   {invoices.data && invoices.data.count > 0
-                    ? `${invoices.data.count} atendimento${invoices.data.count > 1 ? "s" : ""} sem nota pedida`
+                    ? `${invoices.data.count} nota${invoices.data.count > 1 ? "s" : ""} para pedir`
                     : "Notas em dia"}
                 </span>
                 <span className="block text-sm text-muted-foreground">Pedir ao contador, registrar e enviar à cliente</span>

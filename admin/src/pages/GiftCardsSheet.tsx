@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { addDays, differenceInCalendarDays, parseISO } from "date-fns";
 import { CalendarPlus, Plus, Search } from "lucide-react";
 import { useLocation } from "wouter";
-import { giftUnscheduled, giftUserId } from "../lib/giftCards";
+import { formatServiceCounts, giftRemainingIds, giftUnscheduled, giftUserId } from "../lib/giftCards";
+import { useAppData } from "../lib/appData";
 import { Sheet } from "../components/Sheet";
 import { Button, ErrorBox, Input, Spinner, cx } from "../components/ui";
 import { brl, fmt, normalize, toDateInput } from "../lib/format";
@@ -172,6 +173,8 @@ export function GiftCardsSheet({ open, onClose, onChanged }: { open: boolean; on
 }
 
 function GiftItem({ g, onOpen, onSchedule }: { g: GiftCardUsage; onOpen: () => void; onSchedule?: () => void }) {
+  const { services } = useAppData();
+  const missing = giftRemainingIds(g);
   const left = remaining(g);
   const used = Number(g.used);
   const reserved = Number(g.reserved);
@@ -193,6 +196,8 @@ function GiftItem({ g, onOpen, onSchedule }: { g: GiftCardUsage; onOpen: () => v
           ? "sobrou sem usar"
           : "vencido"
         : [
+            missing && missing.length > 0 && Number(g.quantity) > 1 && (used > 0 || reserved > 0) ? `faltam ${formatServiceCounts(missing, services, ", ")}` : null,
+            g.shared && g.used_by?.length ? `usado por ${g.used_by.map((n) => n.split(" ")[0]).join(", ")}` : null,
             used > 0 ? `usou ${brl(used)} de ${brl(amount)}` : "nada usado ainda",
             reserved > 0 ? `${brl(reserved)} reservado` : null,
             `vale até ${fmt(`${g.expires_at}T00:00:00`, "dd/MM")}`,
@@ -211,7 +216,11 @@ function GiftItem({ g, onOpen, onSchedule }: { g: GiftCardUsage; onOpen: () => v
           <span className="min-w-0">
             <span className="block truncate text-sm font-medium">
               {g.buyer_name}
-              {g.recipient_name && g.recipient_name !== g.buyer_name ? ` → ${g.recipient_name}` : ""}
+              {g.recipient_name && g.recipient_name !== g.buyer_name
+                ? ` → ${g.recipient_name}`
+                : g.shared
+                  ? " → para distribuir"
+                  : ""}
             </span>
             <span className="block truncate text-xs text-muted-foreground">{g.description === "Valor livre" ? "Um valor" : g.description}</span>
           </span>
