@@ -10,9 +10,9 @@ API=http://localhost:54321
 echo "→ Subindo os containers…"
 ./compose.sh up -d
 
-echo "→ Esperando o login e a API ficarem prontos…"
+echo "→ Esperando o login, a API e os arquivos ficarem prontos…"
 i=0
-until curl -sf "$API/auth/v1/health" >/dev/null 2>&1 && curl -sf "$API/rest/v1/" >/dev/null 2>&1; do
+until curl -sf "$API/auth/v1/health" >/dev/null 2>&1 && curl -sf "$API/rest/v1/" >/dev/null 2>&1 && curl -sf "$API/storage/v1/status" >/dev/null 2>&1; do
   i=$((i + 1))
   if [ "$i" -gt 60 ]; then
     echo "✗ Não subiu a tempo. Veja os logs com: sh admin/local/compose.sh logs"

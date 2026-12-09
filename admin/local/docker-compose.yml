@@ -61,7 +61,32 @@ services:
       PGRST_DB_ANON_ROLE: anon
       PGRST_JWT_SECRET: *jwt_secret
 
-  # Endereço único http://localhost:54321, como no Supabase (/auth/v1 e /rest/v1)
+  # Arquivos (o mesmo serviço que o Supabase usa): as notas fiscais anexadas
+  storage:
+    image: supabase/storage-api:v1.11.13
+    depends_on:
+      db:
+        condition: service_healthy
+      rest:
+        condition: service_started
+    restart: unless-stopped
+    environment:
+      ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJ0c3BhLWxvY2FsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjQxMTUyMDAsImV4cCI6MjA3OTQ3NTIwMH0._F80eJNCZj511-pRv2TCoKhbGd01FL9AoNFRTs7co2g
+      SERVICE_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJ0c3BhLWxvY2FsIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc2NDExNTIwMCwiZXhwIjoyMDc5NDc1MjAwfQ.8Li7jVDKJc0Fi3xlgEtb2SxIaGuCtx79MU_fMMVNI1o
+      POSTGREST_URL: http://rest:3000
+      PGRST_JWT_SECRET: *jwt_secret
+      DATABASE_URL: postgres://supabase_storage_admin:storage@db:5432/postgres
+      FILE_SIZE_LIMIT: 52428800
+      STORAGE_BACKEND: file
+      FILE_STORAGE_BACKEND_PATH: /var/lib/storage
+      TENANT_ID: stub
+      REGION: stub
+      GLOBAL_S3_BUCKET: stub
+      ENABLE_IMAGE_TRANSFORMATION: "false"
+    volumes:
+      - storage-data:/var/lib/storage
+
+  # Endereço único http://localhost:54321, como no Supabase (/auth/v1, /rest/v1 e /storage/v1)
   gateway:
     image: node:20-alpine
     command: ["node", "/gateway.mjs"]
@@ -72,6 +97,7 @@ services:
     depends_on:
       - auth
       - rest
+      - storage
 
   # Caixa de e-mails de teste (para o "Esqueci a senha"): http://localhost:54324
   mail:
@@ -81,3 +107,4 @@ services:
 
 volumes:
   db-data:
+  storage-data:

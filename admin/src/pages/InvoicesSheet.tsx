@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { startOfMonth, subMonths } from "date-fns";
-import { CalendarCheck, Check, ExternalLink, MessageCircle, Send } from "lucide-react";
+import { CalendarCheck, Check, ExternalLink, MessageCircle, Paperclip, Send } from "lucide-react";
 import { useConfirm } from "../components/Confirm";
+import { InvoiceFileField } from "../components/InvoiceFileField";
 import { Sheet } from "../components/Sheet";
 import { useToast } from "../components/Toast";
 import { Button, ErrorBox, Field, Input, Segmented, Spinner, cx } from "../components/ui";
@@ -9,13 +10,14 @@ import { useAppData } from "../lib/appData";
 import { friendlyError } from "../lib/errors";
 import { brl, cap, cpfDigits, fmt, formatAddress, formatCpf, hasFullAddress, isValidCpf, phone, toDateInput } from "../lib/format";
 import { useLoad } from "../lib/hooks";
+import { INVOICE_FILE_COLS, deleteInvoiceFile, invoiceShareLink, type InvoiceFileOwner } from "../lib/invoiceFiles";
 import { run, supabase } from "../lib/supabase";
-import { APPOINTMENT_PAYMENT_LABEL, PAYMENT_LABEL, type Appointment, type ClientAddress, type GiftCard, type InvoiceMonth, type InvoiceStatus } from "../lib/types";
+import { APPOINTMENT_PAYMENT_LABEL, PAYMENT_LABEL, type Appointment, type ClientAddress, type GiftCard, type InvoiceFile, type InvoiceMonth, type InvoiceStatus } from "../lib/types";
 import { accountantMessage, cpfRequestMessage, invoiceGiftToClientMessage, invoiceToClientMessage, monthInvoiceMessage, waLink } from "../lib/whatsapp";
 
 type ClientInfo = { name: string; whatsapp: string | null; cpf: string | null } & ClientAddress;
-export type InvoiceRow = Appointment & { clients: ClientInfo | null; gift_cards: { code: string } | null };
-type GiftRow = GiftCard & { buyer: ClientInfo | null };
+export type InvoiceRow = Appointment & { clients: ClientInfo | null; gift_cards: { code: string } | null; invoice_files: InvoiceFile | null };
+type GiftRow = GiftCard & { buyer: ClientInfo | null; invoice_files: InvoiceFile | null };
 
 /** Um item de nota: um atendimento (pelo que a cliente pagou além do vale) ou a venda de um vale */
 export type InvoiceItem = {
@@ -36,13 +38,15 @@ export type InvoiceItem = {
   invoice_number: string | null;
   invoice_url: string | null;
   invoice_issued_at: string | null;
+  invoice_file: InvoiceFile | null;
 };
 
 type Tab = "pedir" | "pedidas" | "emitidas";
 
 const CLIENT_COLS = "name, whatsapp, cpf, address_cep, address_street, address_number, address_complement, address_district, address_city, address_state";
-const SELECT = `*, clients(${CLIENT_COLS}), gift_cards(code)`;
-const GIFT_SELECT = `*, buyer:clients!gift_cards_buyer_id_fkey(${CLIENT_COLS})`;
+const FILE = `invoice_files(${INVOICE_FILE_COLS})`;
+const SELECT = `*, clients(${CLIENT_COLS}), gift_cards(code), ${FILE}`;
+const GIFT_SELECT = `*, buyer:clients!gift_cards_buyer_id_fkey(${CLIENT_COLS}), ${FILE}`;
 
 /** Atendimentos que entram em "Notas fiscais": concluídos e pagos, a partir da data escolhida */
 function invoiceQuery(since: string) {
@@ -73,6 +77,7 @@ function fromAppointment(a: InvoiceRow): InvoiceItem {
     invoice_number: a.invoice_number,
     invoice_url: a.invoice_url,
     invoice_issued_at: a.invoice_issued_at,
+    invoice_file: a.invoice_files,
   };
 }
 
@@ -97,6 +102,7 @@ function fromGift(g: GiftRow): InvoiceItem {
     invoice_number: g.invoice_number,
     invoice_url: g.invoice_url,
     invoice_issued_at: g.invoice_issued_at,
+    invoice_file: g.invoice_files,
   };
 }
 
@@ -181,7 +187,7 @@ export function InvoicesSheet({ open, onClose, onChanged }: { open: boolean; onC
       run(invoiceQuery(since).or("invoice_status.is.null,invoice_status.eq.pedida").order("starts_at")),
       run(invoiceQuery(recent).in("invoice_status", ["emitida", "mes"]).order("starts_at", { ascending: false }).limit(400)),
       run(supabase.from("gift_cards").select(GIFT_SELECT).gte("paid_at", since).order("paid_at").limit(500)),
-      run(supabase.from("invoice_months").select("*").order("month", { ascending: false }).limit(24)),
+      run(supabase.from("invoice_months").select(`*, invoice_file:${FILE}`).order("month", { ascending: false }).limit(24)),
     ]);
     const giftItems = (gifts as GiftRow[])
       .map(fromGift)
@@ -582,6 +588,7 @@ function MonthList({ months, onOpen }: { months: InvoiceMonth[]; onOpen: (m: Inv
             <span className="min-w-0 flex-1">
               <span className="block font-medium">Nota do mês · {monthName(m.month)}</span>
               <span className="block text-sm text-muted-foreground">
+                {m.invoice_file && <Paperclip className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-label="Com arquivo" />}
                 {m.appointments} {m.appointments === 1 ? "item" : "itens"}
                 {m.status === "emitida"
                   ? `${m.invoice_number ? ` · nº ${m.invoice_number}` : ""}${m.issued_at ? ` · ${fmt(`${m.issued_at}T00:00:00`, "dd/MM")}` : ""}`
@@ -745,6 +752,7 @@ function MonthIssueSheet({ month, onClose, onSaved }: { month: InvoiceMonth | nu
   const { settings } = useAppData();
   const [number, setNumber] = useState("");
   const [url, setUrl] = useState("");
+  const [file, setFile] = useState<InvoiceFile | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -752,6 +760,7 @@ function MonthIssueSheet({ month, onClose, onSaved }: { month: InvoiceMonth | nu
     if (!month) return;
     setNumber(month.invoice_number ?? "");
     setUrl(month.invoice_url ?? "");
+    setFile(month.invoice_file ?? null);
     setError(null);
   }, [month]);
 
@@ -793,6 +802,7 @@ function MonthIssueSheet({ month, onClose, onSaved }: { month: InvoiceMonth | nu
     setSaving(true);
     try {
       await run(supabase.rpc("reopen_invoice_month", { p_month: month.month }));
+      if (file) await deleteInvoiceFile(file).catch(() => undefined);
       toast("Fechamento desfeito.");
       await onSaved();
       onClose();
@@ -822,6 +832,14 @@ function MonthIssueSheet({ month, onClose, onSaved }: { month: InvoiceMonth | nu
           <Field label="Número da nota">
             <Input value={number} onChange={(e) => setNumber(e.target.value)} inputMode="numeric" maxLength={40} placeholder="Ex.: 1302" />
           </Field>
+          <InvoiceFileField
+            owner={{ table: "invoice_months", month: month.month }}
+            file={file}
+            onChange={(f) => {
+              setFile(f);
+              void onSaved();
+            }}
+          />
           <Field label="Link do PDF (opcional)" hint={!validUrl ? <span className="text-ochre">O link precisa começar com https://</span> : undefined}>
             <Input value={url} onChange={(e) => setUrl(e.target.value)} inputMode="url" maxLength={500} placeholder="https://…" />
           </Field>
@@ -854,7 +872,8 @@ function InvoiceList({ rows, onOpen }: { rows: InvoiceItem[]; onOpen: (a: Invoic
               <span className="block truncate text-sm text-muted-foreground">
                 {a.title} · {fmt(a.date, "dd/MM")}
               </span>
-              <span className="block text-xs text-muted-foreground">
+              <span className={cx("block text-xs", a.invoice_file ? "text-primary" : "text-muted-foreground")}>
+                {a.invoice_file && <Paperclip className="mr-1 inline h-3 w-3 align-[-1px]" aria-label="Com arquivo" />}
                 {a.invoice_status === "emitida"
                   ? `Nota${a.invoice_number ? ` nº ${a.invoice_number}` : ""}${a.invoice_issued_at ? ` · ${fmt(`${a.invoice_issued_at}T00:00:00`, "dd/MM")}` : ""}`
                   : a.invoice_requested_at
@@ -873,8 +892,13 @@ function InvoiceList({ rows, onOpen }: { rows: InvoiceItem[]; onOpen: (a: Invoic
 /** Registrar a nota que o contador mandou (ou corrigir uma emitida) */
 function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceItem | null; onClose: () => void; onSaved: () => Promise<void> }) {
   const toast = useToast();
+  const confirm = useConfirm();
   const [number, setNumber] = useState("");
   const [url, setUrl] = useState("");
+  const [file, setFile] = useState<InvoiceFile | null>(null);
+  // Link curto para a cliente: preparado antes do toque (o iPhone bloqueia abrir o WhatsApp depois de esperar)
+  const [shareLink, setShareLink] = useState<string | null>(null);
+  const [linkError, setLinkError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -882,12 +906,31 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceItem | null;
     if (!row) return;
     setNumber(row.invoice_number ?? "");
     setUrl(row.invoice_url ?? "");
+    setFile(row.invoice_file);
     setError(null);
   }, [row]);
 
+  const whatsapp = row?.clients?.whatsapp;
+  useEffect(() => {
+    setShareLink(null);
+    setLinkError(false);
+    if (!file || !whatsapp) return;
+    let alive = true;
+    invoiceShareLink(file)
+      .then((link) => alive && setShareLink(link))
+      .catch(() => alive && setLinkError(true));
+    return () => {
+      alive = false;
+    };
+  }, [file, whatsapp]);
+
+  const owner: InvoiceFileOwner | null = row ? (row.kind === "vale" ? { table: "gift_cards", id: row.id } : { table: "appointments", id: row.id }) : null;
   const cleanUrl = url.trim();
   const validUrl = !cleanUrl || /^https?:\/\/\S+$/i.test(cleanUrl);
-  const ready = number.trim().length > 0 && validUrl;
+  // Com arquivo, a cliente recebe o link curto; sem arquivo, o link colado (se houver)
+  const clientLink = file ? shareLink : cleanUrl || null;
+  const linkPending = Boolean(file) && !shareLink && !linkError;
+  const ready = number.trim().length > 0 && validUrl && !linkPending;
 
   async function save(patch: Record<string, string | null>, message: string) {
     if (!row) return;
@@ -924,7 +967,6 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceItem | null;
     return true;
   }
 
-  const whatsapp = row?.clients?.whatsapp;
   const firstName = row?.clients?.name.split(" ")[0] ?? "a cliente";
 
   return (
@@ -943,8 +985,8 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceItem | null;
                 href={waLink(
                   whatsapp,
                   row!.kind === "vale"
-                    ? invoiceGiftToClientMessage(row!.clients!.name, row!.date, cleanUrl || null)
-                    : invoiceToClientMessage(row!.clients!.name, row!.date, cleanUrl || null),
+                    ? invoiceGiftToClientMessage(row!.clients!.name, row!.date, clientLink)
+                    : invoiceToClientMessage(row!.clients!.name, row!.date, clientLink),
                 )}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -954,7 +996,7 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceItem | null;
                 <MessageCircle className="h-4 w-4" /> Salvar e enviar
               </a>
             ) : (
-              <Button className="flex-1" onClick={check}>
+              <Button className="flex-1" onClick={check} loading={linkPending && number.trim().length > 0}>
                 <MessageCircle className="h-4 w-4" /> Salvar e enviar
               </Button>
             ))}
@@ -975,7 +1017,35 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceItem | null;
           <Field label="Número da nota">
             <Input value={number} onChange={(e) => setNumber(e.target.value)} inputMode="numeric" maxLength={40} placeholder="Ex.: 1291" />
           </Field>
-          <Field label="Link do PDF (opcional)" hint={!validUrl ? <span className="text-ochre">O link precisa começar com https://</span> : "Cole o link que o contador mandou. Ele vai junto na mensagem para a cliente."}>
+          {owner && (
+            <InvoiceFileField
+              owner={owner}
+              file={file}
+              onChange={(f) => {
+                setFile(f);
+                void onSaved();
+              }}
+            />
+          )}
+          {file && whatsapp && (
+            <p className="-mt-2 text-xs text-muted-foreground">
+              {linkError
+                ? "Não consegui preparar o link para a cliente. Feche e abra de novo, ou mande o arquivo pelo WhatsApp (Baixar)."
+                : "“Salvar e enviar” manda um link que abre só esta nota e vale 30 dias. Para mandar o próprio arquivo, use “Baixar” e anexe no WhatsApp."}
+            </p>
+          )}
+          <Field
+            label="Link do PDF (opcional)"
+            hint={
+              !validUrl ? (
+                <span className="text-ochre">O link precisa começar com https://</span>
+              ) : file ? (
+                "Com o arquivo anexado, a cliente recebe o link do arquivo."
+              ) : (
+                "Cole o link que o contador mandou. Ele vai junto na mensagem para a cliente."
+              )
+            }
+          >
             <Input value={url} onChange={(e) => setUrl(e.target.value)} inputMode="url" maxLength={500} placeholder="https://…" />
           </Field>
           {row.invoice_url && validUrl && (
@@ -987,9 +1057,22 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceItem | null;
           <button
             type="button"
             className="text-sm text-muted-foreground underline-offset-2 hover:underline"
-            onClick={() =>
-              save({ invoice_status: null, invoice_requested_at: null, invoice_number: null, invoice_url: null, invoice_issued_at: null }, "Voltou para “A pedir”.")
-            }
+            onClick={async () => {
+              // O arquivo era desta nota: sai junto
+              if (file) {
+                const ok = await confirm({
+                  title: "Voltar para “A pedir”?",
+                  message: "O número da nota e o arquivo anexado são apagados. Os links enviados para a cliente param de abrir.",
+                  confirmLabel: "Voltar",
+                });
+                if (!ok) return;
+                await deleteInvoiceFile(file).catch(() => undefined);
+              }
+              await save(
+                { invoice_status: null, invoice_requested_at: null, invoice_number: null, invoice_url: null, invoice_issued_at: null, invoice_file_id: null },
+                "Voltou para “A pedir”.",
+              );
+            }}
           >
             Voltar para “A pedir”
           </button>

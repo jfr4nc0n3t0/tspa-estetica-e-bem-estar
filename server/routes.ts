@@ -2,6 +2,7 @@ import type { Express, Request } from "express";
 import { type Server } from "http";
 import { handleLead } from "@shared/leads";
 import { fetchSiteMessages } from "@shared/siteMessages";
+import { handleInvoiceLink } from "@shared/invoiceLink";
 
 // Limite simples por IP: no máximo 5 envios a cada 10 minutos
 const WINDOW_MS = 10 * 60 * 1000;
@@ -40,6 +41,15 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     const { SUPABASE_URL, SUPABASE_PUBLIC_KEY } = process.env;
     const messages = await fetchSiteMessages({ SUPABASE_URL, SUPABASE_PUBLIC_KEY });
     res.set("Cache-Control", "public, max-age=300").json({ messages });
+  });
+
+  // Nota fiscal enviada para a cliente (link curto). Na Cloudflare: functions/nota/[code].ts.
+  app.get("/nota/:code", async (req, res) => {
+    const { SUPABASE_URL, SUPABASE_PUBLIC_KEY } = process.env;
+    const result = await handleInvoiceLink(req.params.code, { SUPABASE_URL, SUPABASE_PUBLIC_KEY });
+    res.status(result.status);
+    result.headers.forEach((value, key) => res.setHeader(key, value));
+    res.send(Buffer.from(await result.arrayBuffer()));
   });
 
   return httpServer;

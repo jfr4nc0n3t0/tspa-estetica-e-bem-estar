@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { subDays } from "date-fns";
-import { AlertTriangle, Cake, CalendarPlus, Check, Eye, Gift, MessageCircle, Package, Plus, Search, SlidersHorizontal, Star } from "lucide-react";
+import { AlertTriangle, Cake, CalendarPlus, Check, Eye, Gift, MessageCircle, Package, Paperclip, Plus, Search, SlidersHorizontal, Star } from "lucide-react";
 import { useLocation, useSearch } from "wouter";
 import { DataList, type DataColumn } from "../components/DataList";
 import { Pagination } from "../components/Pagination";
@@ -13,8 +13,9 @@ import { useClientDuplicate } from "../lib/clientDuplicate";
 import { friendlyError } from "../lib/errors";
 import { brl, brlRound, cpfDigits, fmt, formatCep, formatCpf, isValidCpf, maskCpf, nameKey, normalize, phone, phoneKey, plural, toDateInput } from "../lib/format";
 import { useLoad } from "../lib/hooks";
+import { INVOICE_FILE_COLS, openInvoiceFile } from "../lib/invoiceFiles";
 import { run, supabase } from "../lib/supabase";
-import { GIFT_STATE_LABEL, PACKAGE_STATE_LABEL, PAYMENT_LABEL, PRESSURE_LABEL, STATUS_LABEL, type Appointment, type ClientOverview, type ClientRow, type GiftCardUsage, type PackageUsage, type Pressure } from "../lib/types";
+import { GIFT_STATE_LABEL, PACKAGE_STATE_LABEL, PAYMENT_LABEL, PRESSURE_LABEL, STATUS_LABEL, type Appointment, type ClientOverview, type ClientRow, type GiftCardUsage, type InvoiceFile, type PackageUsage, type Pressure } from "../lib/types";
 import { birthdayMessage, birthdayMonthMessage, clientMessage, giftCardMessage, reviewMessage, waLink } from "../lib/whatsapp";
 import { GiftCardSheet } from "./GiftCardSheet";
 import { giftUnscheduled, giftUserId } from "../lib/giftCards";
@@ -469,7 +470,7 @@ function BirthdayAction({ client: c }: { client: ClientRow }) {
 }
 
 /** Atendimento no histórico da cliente (com o número da nota do mês, se entrou nela) */
-type HistoryRow = Appointment & { invoice_months?: { invoice_number: string | null } | null };
+type HistoryRow = Appointment & { invoice_months?: { invoice_number: string | null } | null; invoice_files?: InvoiceFile | null };
 
 const EMPTY_ADDRESS = {
   address_cep: "",
@@ -554,7 +555,7 @@ function ClientSheet({
       notes: client?.notes ?? "",
     });
     if (client) {
-      run(supabase.from("appointments").select("*, invoice_months(invoice_number)").eq("client_id", client.id).order("starts_at", { ascending: false }))
+      run(supabase.from("appointments").select(`*, invoice_months(invoice_number), invoice_files(${INVOICE_FILE_COLS})`).eq("client_id", client.id).order("starts_at", { ascending: false }))
         .then((rows) => setHistory(rows as HistoryRow[]))
         .catch((err) => setError(friendlyError(err)));
       loadPackages(client.id)
@@ -1024,6 +1025,15 @@ function ClientSheet({
                           ? `Nota${a.invoice_number ? ` nº ${a.invoice_number}` : " emitida"}`
                           : "Nota pedida"}
                     </p>
+                  )}
+                  {a.invoice_files && (
+                    <button
+                      type="button"
+                      onClick={() => openInvoiceFile(a.invoice_files!).catch((err) => toast(friendlyError(err)))}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-primary underline-offset-2 hover:underline"
+                    >
+                      <Paperclip className="h-3 w-3" /> Abrir a nota
+                    </button>
                   )}
                 </div>
               </li>

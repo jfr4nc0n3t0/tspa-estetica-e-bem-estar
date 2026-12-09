@@ -133,6 +133,7 @@ export type Appointment = {
   invoice_requested_at: string | null;
   invoice_number: string | null;
   invoice_url: string | null;
+  invoice_file_id: string | null; // arquivo da nota (PDF ou foto) anexado
   invoice_issued_at: string | null;
   invoice_month: string | null; // nota do mês em que entrou ("2026-11-01")
   notes: string | null;
@@ -217,6 +218,7 @@ export type GiftCard = {
   invoice_requested_at: string | null;
   invoice_number: string | null;
   invoice_url: string | null;
+  invoice_file_id: string | null; // arquivo da nota (PDF ou foto) anexado
   invoice_issued_at: string | null;
   invoice_month: string | null;
 };
@@ -358,12 +360,24 @@ export function comboTotal(list: Priced[]) {
 export type InvoiceStatus = "pedida" | "emitida" | "mes";
 
 /** Nota do mês: um registro por mês fechado */
+/** Arquivo da nota fiscal guardado na pasta privada "notas" */
+export type InvoiceFile = {
+  id: string;
+  path: string;
+  name: string;
+  size: number;
+  mime: string;
+  created_at: string;
+};
+
 export type InvoiceMonth = {
   month: string; // "2026-11-01"
   status: "pedida" | "emitida";
   requested_at: string;
   invoice_number: string | null;
   invoice_url: string | null;
+  invoice_file_id: string | null; // arquivo da nota (PDF ou foto) anexado
+  invoice_file?: InvoiceFile | null;
   issued_at: string | null;
   total: number;
   appointments: number;

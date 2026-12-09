@@ -1,9 +1,10 @@
-// Junta login e API num endereço só (http://localhost:54321) e cuida do CORS, como o Supabase faz.
+// Junta login, API e arquivos num endereço só (http://localhost:54321) e cuida do CORS, como o Supabase faz.
 import http from "node:http";
 
 const routes = [
   { prefix: "/auth/v1", host: "auth", port: 9999 },
   { prefix: "/rest/v1", host: "rest", port: 3000 },
+  { prefix: "/storage/v1", host: "storage", port: 5000 },
 ];
 
 function corsHeaders(req) {

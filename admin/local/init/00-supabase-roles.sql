@@ -23,3 +23,14 @@ as $$
 $$;
 alter function auth.jwt() owner to supabase_auth_admin;
 grant execute on function auth.jwt() to anon, authenticated, service_role;
+
+-- Arquivos (Storage): o serviço cria o esquema "storage" sozinho com este papel
+create role supabase_storage_admin login password 'storage' createrole noinherit;
+grant create on database postgres to supabase_storage_admin;
+grant anon, authenticated, service_role to supabase_storage_admin;
+alter role supabase_storage_admin set search_path = storage;
+create schema storage authorization supabase_storage_admin;
+grant usage on schema storage to anon, authenticated, service_role;
+alter default privileges for role supabase_storage_admin in schema storage grant all on tables to anon, authenticated, service_role;
+alter default privileges for role supabase_storage_admin in schema storage grant all on sequences to anon, authenticated, service_role;
+alter default privileges for role supabase_storage_admin in schema storage grant all on functions to anon, authenticated, service_role;
