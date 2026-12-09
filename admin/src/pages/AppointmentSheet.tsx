@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { addDays, addMinutes, parseISO } from "date-fns";
 import { Check, Gift, MessageCircle, Package, Plus, Star, Trash2, X } from "lucide-react";
+import { ClientSearch } from "../components/ClientSearch";
 import { Sheet } from "../components/Sheet";
 import { Button, Field, Input, Segmented, Select, Switch, Textarea } from "../components/ui";
 import { useConfirm } from "../components/Confirm";
 import { useToast } from "../components/Toast";
 import { useAppData } from "../lib/appData";
 import { friendlyError } from "../lib/errors";
-import { brl, cpfDigits, durationBetween, fmt, formatCpf, isValidCpf, nameKey, normalize, phone, phoneKey, toDateInput } from "../lib/format";
+import { brl, cpfDigits, durationBetween, fmt, formatCpf, isValidCpf, nameKey, phoneKey, toDateInput } from "../lib/format";
 import { buildRange, findConflict, slotTimes } from "../lib/slots";
 import { run, supabase } from "../lib/supabase";
 import {
@@ -55,7 +56,6 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
   const [lead, setLead] = useState<LeadInfo | null>(null);
   const [clientMode, setClientMode] = useState<"existing" | "new">("existing");
   const [clientId, setClientId] = useState<string>("");
-  const [clientQuery, setClientQuery] = useState("");
   const [newName, setNewName] = useState("");
   const [newWhatsapp, setNewWhatsapp] = useState("");
   /** CPF para a nota fiscal, quando a cliente ainda não tem (aparece ao marcar como pago) */
@@ -102,7 +102,6 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
   useEffect(() => {
     if (!open) return;
     setError(null);
-    setClientQuery("");
     setNewName("");
     setNewWhatsapp("");
     if (appointment) {
@@ -242,11 +241,6 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
 
   const endTime = fmt(addMinutes(parseISO(`${date}T${time}:00`), durationMin), "HH:mm");
 
-  const matches = useMemo(() => {
-    const q = normalize(clientQuery.trim());
-    if (!q) return [];
-    return clients.filter((c) => normalize(c.name).includes(q) || (c.whatsapp ?? "").includes(q)).slice(0, 6);
-  }, [clients, clientQuery]);
 
   /** Nova cliente com o mesmo WhatsApp ou nome de uma já cadastrada */
   const newClientMatch = useMemo(() => {
@@ -646,42 +640,18 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
                 </p>
               )}
             </div>
-          ) : selectedClient ? (
-            <div className="flex items-center justify-between rounded-xl border border-input bg-card px-3.5 py-2.5">
-              <div>
-                <p className="font-medium">{selectedClient.name}</p>
-                {selectedClient.whatsapp && <p className="text-sm text-muted-foreground">{phone(selectedClient.whatsapp)}</p>}
-              </div>
-              {!editing && (
-                <button type="button" onClick={() => setClientId("")} aria-label="Trocar cliente" className="grid h-8 w-8 place-items-center rounded-full hover:bg-muted">
-                  <X className="h-4 w-4" />
-                </button>
-              )}
-            </div>
           ) : (
-            <div className="relative">
-              <Input placeholder="Buscar por nome ou WhatsApp" value={clientQuery} onChange={(e) => setClientQuery(e.target.value)} autoComplete="off" />
-              {matches.length > 0 && (
-                <ul className="absolute inset-x-0 top-12 z-10 overflow-hidden rounded-xl border border-border bg-card shadow-lg">
-                  {matches.map((c) => (
-                    <li key={c.id}>
-                      <button type="button" className="w-full px-3.5 py-2.5 text-left hover:bg-muted" onClick={() => setClientId(c.id)}>
-                        <span className="font-medium">{c.name}</span>
-                        {c.whatsapp && <span className="ml-2 text-sm text-muted-foreground">{phone(c.whatsapp)}</span>}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {clientQuery.trim() && matches.length === 0 && (
-                <p className="mt-1.5 text-sm text-muted-foreground">
-                  Nenhuma cliente encontrada.{" "}
-                  <button type="button" className="font-medium text-primary" onClick={() => { setClientMode("new"); setNewName(clientQuery); }}>
-                    Cadastrar “{clientQuery.trim()}”
-                  </button>
-                </p>
-              )}
-            </div>
+            <ClientSearch
+              key={String(open)}
+              clients={clients}
+              value={clientId}
+              onChange={setClientId}
+              locked={editing}
+              onCreate={(name) => {
+                setClientMode("new");
+                setNewName(name);
+              }}
+            />
           )}
         </div>
 

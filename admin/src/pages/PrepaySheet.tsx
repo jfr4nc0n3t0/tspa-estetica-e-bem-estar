@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { addMonths, format, parseISO } from "date-fns";
+import { ClientSearch, type ClientSearchOption } from "../components/ClientSearch";
 import { Sheet } from "../components/Sheet";
 import { useToast } from "../components/Toast";
 import { Button, Field, Input, Segmented, Select, cx } from "../components/ui";
@@ -41,7 +42,7 @@ export function PrepaySheet({
   const toast = useToast();
   const today = toDateInput(new Date());
   const [mode, setMode] = useState<"servico" | "valor">("servico");
-  const [clients, setClients] = useState<{ id: string; name: string }[]>([]);
+  const [clients, setClients] = useState<ClientSearchOption[]>([]);
   const [clientId, setClientId] = useState("");
   const [serviceId, setServiceId] = useState("");
   const [sessions, setSessions] = useState("1");
@@ -66,8 +67,8 @@ export function PrepaySheet({
     setMonths(6);
     setError(null);
     if (!client) {
-      run(supabase.from("clients").select("id, name").order("name"))
-        .then((rows) => setClients(rows as { id: string; name: string }[]))
+      run(supabase.from("clients").select("id, name, whatsapp").order("name"))
+        .then((rows) => setClients(rows as ClientSearchOption[]))
         .catch((err) => setError(friendlyError(err)));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -152,16 +153,10 @@ export function PrepaySheet({
         {client ? (
           <p className="text-sm text-muted-foreground">{client.name}</p>
         ) : (
-          <Field label="Cliente">
-            <Select value={clientId} onChange={(e) => setClientId(e.target.value)}>
-              <option value="">Escolha a cliente</option>
-              {clients.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </Select>
-          </Field>
+          <div>
+            <p className="mb-1.5 text-sm font-medium text-foreground/80">Cliente</p>
+            <ClientSearch key={String(open)} clients={clients} value={clientId} onChange={setClientId} />
+          </div>
         )}
         <div>
           <p className="mb-1.5 text-sm font-medium text-foreground/80">A cliente pagou</p>
