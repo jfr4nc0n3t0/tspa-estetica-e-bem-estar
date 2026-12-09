@@ -1,0 +1,101 @@
+{
+  "_sobre": "Padrões de cada voucher. Nomes e textos vêm de client/src/data/services.ts; foto em attached_assets/services. enquadramento: xMinYMid (mostra a esquerda da foto), xMidYMid (centro) ou xMaxYMid (direita).",
+  "massagem-relaxante": {
+    "nome": "Massagem Relaxante",
+    "para": "PARA UMA",
+    "foto": "head-spa-ritual/01-agua-no-pescoco-arco-dourado.jpg",
+    "enquadramento": "xMidYMid",
+    "texto": "Um tempo só seu, para desacelerar, respirar e deixar o corpo descansar. Da correria para a calma."
+  },
+  "drenagem-linfatica": {
+    "nome": "Drenagem Linfática",
+    "para": "PARA UMA",
+    "foto": "drenagem-linfatica/03-cliente-relaxada-mascara-jade.jpg",
+    "enquadramento": "xMidYMid",
+    "texto": "Movimentos suaves para uma experiência agradável de bem-estar e sensação de leveza."
+  },
+  "liberacao-miofascial": {
+    "nome": "Liberação Miofascial",
+    "para": "PARA UMA",
+    "foto": "liberacao-miofascial/01-mao-no-ombro-cliente-relaxada.jpg",
+    "enquadramento": "xMidYMid",
+    "texto": "Técnicas manuais que favorecem a mobilidade, aliviam desconfortos e trazem sensação de liberdade ao corpo."
+  },
+  "hidratacao-facial": {
+    "nome": "Hidratação Facial",
+    "para": "PARA UMA",
+    "foto": "hidratacao-facial/01-pinceis-aplicando-no-rosto.jpg",
+    "enquadramento": "xMidYMid",
+    "texto": "Cuidados selecionados para hidratar a pele e devolver uma aparência mais saudável e revitalizada."
+  },
+  "limpeza-de-pele": {
+    "nome": "Limpeza de Pele",
+    "para": "PARA UMA",
+    "foto": "limpeza-de-pele/03-terapeuta-cuidando-da-pele.jpg",
+    "enquadramento": "xMidYMid",
+    "texto": "Um ritual para renovar a pele e recuperar sua aparência saudável, limpa e revitalizada."
+  },
+  "ritual-dos-pes": {
+    "nome": "Ritual dos Pés",
+    "para": "PARA UM",
+    "foto": "ritual-dos-pes/01-pes-na-agua-com-massagem.jpg",
+    "enquadramento": "xMidYMid",
+    "texto": "Um ritual delicado para desacelerar, aliviar a sensação de cansaço e preparar o corpo para o descanso."
+  },
+  "head-spa-essencial": {
+    "nome": "Head Spa Essencial",
+    "para": "PARA UM",
+    "foto": "head-spa-essencial/03-agua-nos-cabelos-arco-dourado.jpg",
+    "enquadramento": "xMidYMid",
+    "texto": "Cuidados no couro cabeludo e movimentos relaxantes para simplesmente desligar."
+  },
+  "head-spa-imersao": {
+    "nome": "Head Spa Imersão",
+    "para": "PARA UM",
+    "foto": "head-spa-imersao/01-mascara-jade-arco-de-agua.jpg",
+    "enquadramento": "xMidYMid",
+    "texto": "Uma experiência ampliada para deixar a correria do lado de fora e aproveitar uma pausa mais completa."
+  },
+  "head-spa-ritual": {
+    "nome": "Head Spa Ritual",
+    "para": "PARA UM",
+    "foto": "head-spa-ritual/01-agua-no-pescoco-arco-dourado.jpg",
+    "enquadramento": "xMidYMid",
+    "texto": "Um ritual prolongado de cuidado e relaxamento, para transformar o atendimento em uma verdadeira pausa da rotina."
+  },
+  "ritual-leveza": {
+    "nome": "Ritual Leveza",
+    "para": "PARA UM",
+    "foto": "ritual-dos-pes/03-massagem-nos-pes-com-oleo.jpg",
+    "enquadramento": "xMidYMid",
+    "texto": "Massagem Relaxante + Ritual dos Pés. Comece pelos pés e termine com o corpo relaxado e mais leve."
+  },
+  "ritual-pele-renovada": {
+    "nome": "Ritual Pele Renovada",
+    "para": "PARA UM",
+    "foto": "hidratacao-facial/01-pinceis-aplicando-no-rosto.jpg",
+    "enquadramento": "xMidYMid",
+    "texto": "Limpeza de Pele + Hidratação Facial. Um cuidado para renovar e devolver vitalidade à pele."
+  },
+  "ritual-desacelerar": {
+    "nome": "Ritual Desacelerar",
+    "para": "PARA UM",
+    "foto": "head-spa-imersao/01-mascara-jade-arco-de-agua.jpg",
+    "enquadramento": "xMidYMid",
+    "texto": "Head Spa Imersão + Ritual dos Pés. Uma experiência sensorial para diminuir o ritmo, da cabeça aos pés."
+  },
+  "ritual-conexao": {
+    "nome": "Ritual Conexão",
+    "para": "PARA UM",
+    "foto": "head-spa-imersao/05-mascara-jade-maos-ao-fundo.jpg",
+    "enquadramento": "xMidYMid",
+    "texto": "Head Spa Imersão + Massagem Relaxante. Para se reconectar com você, começando pela cabeça e seguindo pelo corpo."
+  },
+  "ritual-tspa": {
+    "nome": "Ritual TSpa",
+    "para": "PARA UM",
+    "foto": "head-spa-ritual/01-agua-no-pescoco-arco-dourado.jpg",
+    "enquadramento": "xMidYMid",
+    "texto": "Head Spa Ritual + Massagem Relaxante + Ritual dos Pés. A jornada TSpa mais completa, um tempo só para você."
+  }
+}

@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<title>Voucher presente · {{SERVICO}} · TSpa</title>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&display=block" rel="stylesheet" />
+<link href="https://api.fontshare.com/v2/css?f[]=satoshi@300,400,500,700&display=block" rel="stylesheet" />
+<link rel="stylesheet" href="{{ROOT}}/design/tokens.css" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  /* Fundo colorido da paleta (areia suave). Arte final: 1536×1024 = 15×10 cm. */
+  :root { --bleed: 0px; --voucher-bg: var(--tspa-areia); }
+  html, body { width: calc(1536px + 2 * var(--bleed)); height: calc(1024px + 2 * var(--bleed)); }
+  body {
+    position: relative; overflow: hidden;
+    background: var(--voucher-bg);
+    color: var(--tspa-grafite);
+    font-family: var(--tspa-font-text);
+    -webkit-font-smoothing: antialiased;
+  }
+  /* textura de papel bem leve */
+  .paper { position: absolute; inset: 0; opacity: .35; mix-blend-mode: multiply; pointer-events: none; }
+
+  .canvas { position: absolute; left: var(--bleed); top: var(--bleed); width: 1536px; height: 1024px; }
+  .photo { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
+
+  /* Impressão: 15×10 cm + 3 mm de sangria em cada lado (15,6×10,6 cm) */
+  @page { size: 156mm 106mm; margin: 0; }
+  @media print {
+    :root { --bleed: 30.72px; } /* 3 mm na escala da arte (1536px = 150mm) */
+    html { zoom: 0.369091; }
+    html, body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+
+  .content { position: absolute; left: 96px; top: 72px; width: 880px; }
+
+  .logo img { width: 250px; display: block; }
+  .logo .tag {
+    margin-top: 18px; font-size: 17px; font-weight: 500; letter-spacing: .22em;
+    color: var(--tspa-taupe); text-transform: uppercase;
+  }
+
+  .title { margin-top: 58px; text-align: center; width: 760px; }
+  .title .kicker {
+    display: flex; align-items: center; justify-content: center; gap: 28px;
+    font-size: 30px; font-weight: 400; letter-spacing: .42em; color: var(--tspa-floresta);
+    padding-left: .42em;
+  }
+  .title .kicker::before, .title .kicker::after {
+    content: ""; width: 110px; height: 1px; background: var(--tspa-salvia); opacity: .7;
+  }
+  .title .script {
+    font-family: var(--tspa-font-title); font-style: italic; font-weight: 400;
+    font-size: 104px; line-height: .9; color: var(--tspa-salvia); margin-top: 4px;
+  }
+
+  .service { margin-top: 44px; display: flex; align-items: stretch; gap: 28px; }
+  .service .lotus { width: 64px; align-self: center; color: var(--tspa-salvia); }
+  .service .rule { width: 1px; background: var(--tspa-salvia); opacity: .6; }
+  .service .for {
+    font-size: 17px; font-weight: 500; letter-spacing: .24em; color: var(--tspa-taupe); margin-bottom: 12px;
+  }
+  .service .band {
+    background: var(--tspa-floresta); color: var(--tspa-surface);
+    font-family: var(--tspa-font-title); font-weight: 500; font-size: 52px; letter-spacing: .07em; white-space: nowrap;
+    line-height: 1; padding: 16px 30px 14px;
+  }
+
+  .copy {
+    margin-top: 34px; width: 680px; margin-left: 100px;
+    font-size: 25px; line-height: 1.5; font-weight: 400; color: var(--tspa-grafite); text-align: center;
+  }
+  .quote {
+    margin-top: 26px; margin-left: 120px; display: flex; align-items: center; gap: 22px;
+    font-family: var(--tspa-font-title); font-style: italic; font-size: 38px; color: var(--tspa-taupe);
+  }
+  .quote::after { content: ""; width: 150px; height: 1px; background: var(--tspa-taupe); opacity: .6; }
+
+  .info {
+    position: absolute; left: 96px; bottom: 58px; width: 950px;
+    display: grid; grid-template-columns: 0.82fr 1.45fr 0.9fr;
+    border-top: 1px solid rgba(70, 69, 47, .28); padding-top: 26px;
+  }
+  .info .item { display: flex; gap: 14px; align-items: flex-start; padding: 0 22px; }
+  .info .item + .item { border-left: 1px solid rgba(70, 69, 47, .28); }
+  .info .item:first-child { padding-left: 0; }
+  .info svg { flex: none; width: 30px; height: 30px; color: var(--tspa-salvia); margin-top: 2px; }
+  .info .label {
+    font-size: 15px; font-weight: 700; letter-spacing: .2em; color: var(--tspa-taupe); text-transform: uppercase;
+  }
+  .info .value { margin-top: 6px; font-size: 21px; line-height: 1.35; color: var(--tspa-grafite); }
+  .info .value strong { font-weight: 500; color: var(--tspa-floresta); }
+</style>
+</head>
+<body>
+  <svg class="paper" width="100%" height="100%" aria-hidden="true">
+    <filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".9" numOctaves="3" stitchTiles="stitch"/><feColorMatrix values="0 0 0 0 .45  0 0 0 0 .40  0 0 0 0 .32  0 0 0 .18 0"/></filter>
+    <rect width="100%" height="100%" filter="url(#grain)"/>
+  </svg>
+
+  <div class="canvas">
+  <!-- foto real do TSpa, com borda orgânica -->
+  <svg class="photo" width="1536" height="1024" viewBox="0 0 1536 1024" aria-hidden="true">
+    <defs>
+      <clipPath id="curve">
+        <path d="M1600 -60 L1080 -60 L1080 0 C1040 120 1100 230 1106 330 C1114 460 1010 560 1040 700 C1066 820 1160 900 1140 1024 L1140 1090 L1600 1090 Z"/>
+      </clipPath>
+    </defs>
+    <image href="{{FOTO}}"
+           x="1010" y="-40" width="570" height="1104" preserveAspectRatio="{{ENQUADRAMENTO}} slice" clip-path="url(#curve)"/>
+    <!-- contorno fino acompanhando a curva -->
+    <path d="M1058 -60 L1058 0 C1018 120 1078 230 1084 330 C1092 460 988 560 1018 700 C1044 820 1138 900 1118 1024 L1118 1090"
+          fill="none" stroke="#67664a" stroke-width="1.4" opacity=".75"/>
+    <!-- folhas em traço -->
+    <g fill="none" stroke="#67664a" stroke-width="1.6" stroke-linecap="round" opacity=".85">
+      <path d="M970 230 C960 160 990 90 1060 40"/>
+      <path d="M976 170 C930 150 905 110 910 60 C960 70 986 115 976 170 Z"/>
+      <path d="M976 170 L930 92"/>
+      <path d="M992 120 C1010 70 1050 45 1090 40 C1080 85 1040 118 992 120 Z"/>
+      <path d="M992 120 L1062 62"/>
+      <path d="M970 230 C1010 200 1050 196 1080 210 C1050 245 1005 250 970 230 Z"/>
+      <path d="M970 230 L1048 214"/>
+    </g>
+  </svg>
+
+  <main class="content">
+    <div class="logo">
+      <img src="{{ROOT}}/attached_assets/tspa_refugio_mark.png" alt="TSpa" />
+      <div class="tag">Refúgio do corpo e da alma</div>
+    </div>
+
+    <div class="title">
+      <div class="kicker">VOUCHER</div>
+      <div class="script">presente</div>
+    </div>
+
+    <div class="service">
+      <svg class="lotus" viewBox="0 0 64 48" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
+        <path d="M32 44 C24 34 24 18 32 6 C40 18 40 34 32 44 Z"/>
+        <path d="M32 44 C22 42 14 32 14 18 C24 22 30 32 32 44 Z"/>
+        <path d="M32 44 C42 42 50 32 50 18 C40 22 34 32 32 44 Z"/>
+        <path d="M32 44 C20 46 8 40 2 30 C14 28 26 34 32 44 Z"/>
+        <path d="M32 44 C44 46 56 40 62 30 C50 28 38 34 32 44 Z"/>
+      </svg>
+      <div class="rule"></div>
+      <div>
+        <div class="for">{{PARA}}</div>
+        <div class="band">{{SERVICO_CAIXA}}</div>
+      </div>
+    </div>
+
+    <p class="copy">{{TEXTO}}</p>
+
+    <div class="quote">{{FRASE}}</div>
+  </main>
+
+  <footer class="info">
+    <div class="item">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>
+      <div><div class="label">Validade</div><div class="value"><strong>{{VALIDADE}}</strong><br/>a partir da emissão</div></div>
+    </div>
+    <div class="item">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21Z"/><circle cx="12" cy="9.5" r="2.5"/></svg>
+      <div><div class="label">Endereço</div><div class="value">R. Mírian Barreto Rabelo, 135<br/>Jardim Oceania · João Pessoa - PB</div></div>
+    </div>
+    <div class="item">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3.5" y="3.5" width="17" height="17" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17" cy="7" r=".9" fill="currentColor" stroke="none"/></svg>
+      <div><div class="label">Instagram</div><div class="value"><strong>@tspa.jp</strong><br/>agende por lá</div></div>
+    </div>
+  </footer>
+</div>
+<script>
+  // Nomes longos: diminui a faixa do serviço até caber ao lado da foto
+  (async () => {
+    await document.fonts.ready;
+    const band = document.querySelector(".band");
+    let size = 52;
+    while (band.getBoundingClientRect().right > 940 && size > 30) {
+      size -= 1;
+      band.style.fontSize = size + "px";
+    }
+  })();
+</script>
+</body>
+</html>
