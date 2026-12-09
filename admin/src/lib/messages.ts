@@ -158,7 +158,7 @@ export const MESSAGES: MessageDef[] = [
     group: "Nota fiscal",
     title: "Pedido de notas ao contador",
     where: "Botão “Enviar ao contador”, em Financeiro → Notas fiscais",
-    body: "Olá! Notas fiscais do TSpa para emitir ({quantidade}):\n\n{lista}\n\nTotal: {total}\nObrigada! 🌿",
+    body: "Olá! Notas fiscais do TSpa para emitir ({quantidade}):\n\n{lista}\n\nTotal: {total}\nObrigada! 🌿\n\nTSpa - Refúgio do Corpo e da Alma Ltda\nCNPJ: 68.725.471/0001-09",
     vars: [
       { name: "quantidade", label: "quantidade", sample: "2" },
       {
@@ -175,7 +175,7 @@ export const MESSAGES: MessageDef[] = [
     group: "Nota fiscal",
     title: "Nota do mês ao contador",
     where: "Fechamento do mês, em Financeiro → Notas fiscais (atendimentos sem nota individual)",
-    body: "Olá! Nota do mês de {mes}, no nome de {empresa}:\n\n{servicos}\n\nTotal: {total} ({quantidade} atendimentos)\nObrigada! 🌿",
+    body: "Olá! Nota do mês de {mes}, no nome de {empresa}:\n\n{servicos}\n\nTotal: {total} ({quantidade} atendimentos)\nObrigada! 🌿\n\nTSpa - Refúgio do Corpo e da Alma Ltda\nCNPJ: 68.725.471/0001-09",
     vars: [
       { name: "mes", label: "mês", sample: "novembro/2026" },
       { name: "empresa", label: "nome na nota", sample: "Thauany (TSpa)" },
