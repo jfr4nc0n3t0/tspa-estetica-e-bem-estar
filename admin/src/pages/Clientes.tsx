@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { subDays } from "date-fns";
-import { AlertTriangle, Cake, CalendarPlus, Check, Eye, Gift, MessageCircle, Package, Paperclip, Plus, Search, SlidersHorizontal, Star } from "lucide-react";
+import { AlertTriangle, Cake, CalendarPlus, Check, Eye, Gift, MessageCircle, Package, Paperclip, Plus, Search, SlidersHorizontal, Star, Wallet } from "lucide-react";
 import { useLocation, useSearch } from "wouter";
 import { DataList, type DataColumn } from "../components/DataList";
 import { Pagination } from "../components/Pagination";
@@ -20,6 +20,7 @@ import { birthdayMessage, birthdayMonthMessage, clientMessage, giftCardMessage, 
 import { GiftCardSheet } from "./GiftCardSheet";
 import { giftUnscheduled, giftUserId } from "../lib/giftCards";
 import { PackageSheet } from "./PackageSheet";
+import { PrepaySheet } from "./PrepaySheet";
 
 /** Regras dos filtros (as mesmas da view client_overview no banco) */
 const LOYAL_VISITS = 3;
@@ -518,6 +519,7 @@ function ClientSheet({
   /** Vale que ela vai usar e ainda não agendou (o que vence primeiro) */
   const pendingGift = client ? (gifts ?? []).filter((g) => giftUnscheduled(g) && giftUserId(g) === client.id).sort((a, b) => a.expires_at.localeCompare(b.expires_at))[0] : undefined;
   const [editingGift, setEditingGift] = useState<GiftCardUsage | "new" | null>(null);
+  const [prepaying, setPrepaying] = useState(false);
   const [review, setReview] = useState<{ asked: string | null; done: string | null }>({ asked: null, done: null });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -952,6 +954,44 @@ function ClientSheet({
 
       {tab === "pacotes" && client && (
         <div className="space-y-2.5">
+          <button
+            type="button"
+            onClick={() => setPrepaying(true)}
+            className="mb-3 flex w-full items-center gap-3 rounded-2xl border border-dashed border-input px-4 py-3 text-left text-sm hover:bg-muted/50"
+          >
+            <Wallet className="h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
+            <span className="flex-1">
+              <span className="font-medium">Receber sem agendar</span>
+              <span className="block text-xs text-muted-foreground">Ela pagou um serviço ou um valor e marca o horário depois</span>
+            </span>
+          </button>
+          {(gifts ?? []).some((g) => g.kind === "credito") && (
+            <>
+              <p className="text-sm font-medium">Créditos</p>
+              {gifts!
+                .filter((g) => g.kind === "credito")
+                .map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() => setEditingGift(g)}
+                    className="flex w-full items-center justify-between gap-3 rounded-2xl border border-border/80 px-4 py-3 text-left text-sm hover:bg-muted/50"
+                  >
+                    <span className="min-w-0">
+                      <span className="block font-medium">Crédito de {brl(g.amount)}</span>
+                      <span className="block text-xs text-muted-foreground">
+                        pago {fmt(`${g.paid_at}T00:00:00`, "dd/MM/yy")} · {g.state === "ativo" ? `vale até ${fmt(`${g.expires_at}T00:00:00`, "dd/MM/yy")}` : GIFT_STATE_LABEL[g.state].toLowerCase()}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-right tabular-nums">
+                      {brl(g.balance)}
+                      <span className="block text-xs text-muted-foreground">para usar</span>
+                    </span>
+                  </button>
+                ))}
+              <div className="!mt-5" />
+            </>
+          )}
           <p className="text-sm font-medium">Pacotes</p>
           {packages === null ? (
             <Spinner />
@@ -967,11 +1007,11 @@ function ClientSheet({
             <Plus className="h-4 w-4" /> Vender pacote
           </Button>
 
-          {(gifts ?? []).some((g) => g.recipient_id === client.id || (g.buyer_id !== client.id && g.recipient_id !== client.id)) && (
+          {(gifts ?? []).some((g) => g.kind !== "credito" && (g.recipient_id === client.id || (g.buyer_id !== client.id && g.recipient_id !== client.id))) && (
             <>
               <p className="!mt-7 text-sm font-medium">Vales que recebeu ou usou</p>
               {gifts!
-                .filter((g) => g.buyer_id !== client.id)
+                .filter((g) => g.buyer_id !== client.id && g.kind !== "credito")
                 .map((g) => <GiftCardItem key={g.id} gift={g} buyer={null} onOpen={() => setEditingGift(g)} />)}
             </>
           )}
@@ -979,13 +1019,13 @@ function ClientSheet({
           <p className="!mt-7 text-sm font-medium">Vales-presente comprados</p>
           {gifts === null ? (
             <Spinner />
-          ) : !gifts.some((g) => g.buyer_id === client.id) ? (
+          ) : !gifts.some((g) => g.buyer_id === client.id && g.kind !== "credito") ? (
             <div className="flex flex-col items-center py-6 text-center">
               <span className="grid h-11 w-11 place-items-center rounded-full bg-muted text-muted-foreground"><Gift className="h-5 w-5" /></span>
               <p className="mt-2 text-sm text-muted-foreground">Nenhum vale-presente ainda.</p>
             </div>
           ) : (
-            gifts.filter((g) => g.buyer_id === client.id).map((g) => <GiftCardItem key={g.id} gift={g} buyer={client} onOpen={() => setEditingGift(g)} />)
+            gifts.filter((g) => g.buyer_id === client.id && g.kind !== "credito").map((g) => <GiftCardItem key={g.id} gift={g} buyer={client} onOpen={() => setEditingGift(g)} />)
           )}
           <Button size="sm" onClick={() => setEditingGift("new")} className="mt-1">
             <Plus className="h-4 w-4" /> Vender vale-presente
@@ -1057,6 +1097,18 @@ function ClientSheet({
           clientId={client.id}
           clientName={client.name}
           pkg={editingPackage === "new" ? null : editingPackage}
+        />
+      )}
+      {client && (
+        <PrepaySheet
+          open={prepaying}
+          onClose={() => setPrepaying(false)}
+          onSaved={() => {
+            loadPackages(client.id).catch((err) => setError(friendlyError(err)));
+            loadGifts(client.id).catch((err) => setError(friendlyError(err)));
+            onSaved();
+          }}
+          client={{ id: client.id, name: client.name }}
         />
       )}
       {client && (

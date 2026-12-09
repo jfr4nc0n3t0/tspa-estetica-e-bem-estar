@@ -19,7 +19,7 @@ const remaining = (g: GiftCardUsage) => Math.max(0, Number(g.amount) - Number(g.
 
 /** Resumo para o bloco no Financeiro */
 export async function loadGiftSummary() {
-  const rows = (await run(supabase.from("gift_card_usage").select("amount, used, expires_at, state").eq("state", "ativo"))) as Pick<
+  const rows = (await run(supabase.from("gift_card_usage").select("amount, used, expires_at, state").eq("state", "ativo").eq("kind", "presente"))) as Pick<
     GiftCardUsage,
     "amount" | "used" | "expires_at" | "state"
   >[];
@@ -39,7 +39,7 @@ export function GiftCardsSheet({ open, onClose, onChanged }: { open: boolean; on
   const [, navigate] = useLocation();
 
   const data = useLoad(
-    async () => (open ? ((await run(supabase.from("gift_card_usage").select("*").order("expires_at").limit(500))) as GiftCardUsage[]) : null),
+    async () => (open ? ((await run(supabase.from("gift_card_usage").select("*").eq("kind", "presente").order("expires_at").limit(500))) as GiftCardUsage[]) : null),
     [open],
   );
 

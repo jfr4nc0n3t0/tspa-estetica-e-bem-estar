@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { endOfMonth, endOfYear, startOfMonth, startOfYear, subMonths } from "date-fns";
+import { addMonths, endOfMonth, endOfYear, startOfMonth, startOfYear, subMonths } from "date-fns";
 import { Link } from "wouter";
 import { CalendarCheck, CalendarDays, Check, ChevronLeft, Download, ExternalLink, MessageCircle, Paperclip, Search, Send, Settings2, SlidersHorizontal } from "lucide-react";
 import { useConfirm } from "../components/Confirm";
@@ -32,26 +32,68 @@ import { useLoad } from "../lib/hooks";
 import { INVOICE_FILE_COLS, deleteInvoiceFile, invoiceShareLink, type InvoiceFileOwner } from "../lib/invoiceFiles";
 import type { NfseInfo } from "../lib/nfse";
 import { run, supabase } from "../lib/supabase";
-import { APPOINTMENT_PAYMENT_LABEL, PAYMENT_LABEL, type Appointment, type ClientAddress, type GiftCard, type InvoiceFile, type InvoiceMonth, type InvoiceStatus } from "../lib/types";
-import { accountantMessage, cpfRequestMessage, invoiceGiftToClientMessage, invoiceToClientMessage, monthInvoiceMessage, waLink } from "../lib/whatsapp";
+import {
+  APPOINTMENT_PAYMENT_LABEL,
+  PAYMENT_LABEL,
+  type Appointment,
+  type AppointmentDeposit,
+  type ClientAddress,
+  type ClientPackage,
+  type GiftCard,
+  type InvoiceFile,
+  type InvoiceMonth,
+  type InvoiceStatus,
+  type Settings,
+} from "../lib/types";
+import {
+  accountantMessage,
+  cpfRequestMessage,
+  invoiceCancelMessage,
+  invoiceGiftToClientMessage,
+  invoicePaymentToClientMessage,
+  invoiceToClientMessage,
+  monthInvoiceMessage,
+  waLink,
+} from "../lib/whatsapp";
 
 type ClientInfo = { name: string; whatsapp: string | null; cpf: string | null } & ClientAddress;
-export type InvoiceRow = Appointment & { clients: ClientInfo | null; gift_cards: { code: string } | null; invoice_files: InvoiceFile | null };
+type DepositInfo = Pick<AppointmentDeposit, "id" | "amount" | "paid_at" | "invoice_status" | "invoice_number">;
+export type InvoiceRow = Appointment & {
+  clients: ClientInfo | null;
+  gift_cards: { code: string } | null;
+  invoice_files: InvoiceFile | null;
+  appointment_deposits: DepositInfo | DepositInfo[] | null;
+};
 type GiftRow = GiftCard & { buyer: ClientInfo | null; invoice_files: InvoiceFile | null };
+type PackageRow = ClientPackage & { clients: ClientInfo | null; invoice_files: InvoiceFile | null };
+type DepositRow = AppointmentDeposit & {
+  invoice_files: InvoiceFile | null;
+  appointments: (Pick<Appointment, "id" | "client_id" | "service_name" | "starts_at" | "status" | "price" | "gift_amount" | "paid"> & { clients: ClientInfo | null }) | null;
+};
 
-/** Um item de nota: um atendimento (pelo que a cliente pagou além do vale) ou a venda de um vale */
+/** Tabela de onde vem cada item de nota */
+type InvoiceTable = "appointments" | "gift_cards" | "client_packages" | "appointment_deposits";
+
+/**
+ * Um item de nota: um pagamento recebido. A nota segue o dinheiro: atendimento (o que a cliente
+ * pagou além do vale e do sinal), sinal, venda de vale, crédito (pagou e ainda não agendou) ou pacote.
+ */
 export type InvoiceItem = {
   key: string;
-  kind: "atendimento" | "vale";
+  kind: "atendimento" | "sinal" | "vale" | "credito" | "pacote";
+  table: InvoiceTable;
   id: string;
   clientId: string;
   clients: ClientInfo | null;
   title: string;
-  date: string; // "2026-12-09T10:00:00"
+  date: string; // dia do pagamento ("2026-12-09T00:00:00")
+  serviceDate: string | null; // dia do atendimento, quando é outro
   amount: number; // valor da nota
   price: number;
   giftAmount: number;
   giftCode: string | null;
+  deposit: number; // sinal com nota própria, descontado do atendimento
+  note: string | null; // linha extra ("restante R$ 245,00 a receber")
   method: string | null;
   invoice_status: InvoiceStatus | null;
   invoice_requested_at: string | null;
@@ -65,32 +107,52 @@ type Tab = "pedir" | "pedidas" | "emitidas" | "todas";
 
 const CLIENT_COLS = "name, whatsapp, cpf, address_cep, address_street, address_number, address_complement, address_district, address_city, address_state";
 const FILE = `invoice_files(${INVOICE_FILE_COLS})`;
-const SELECT = `*, clients(${CLIENT_COLS}), gift_cards(code), ${FILE}`;
+const SELECT = `*, clients(${CLIENT_COLS}), gift_cards(code), ${FILE}, appointment_deposits(id, amount, paid_at, invoice_status, invoice_number)`;
 const GIFT_SELECT = `*, buyer:clients!gift_cards_buyer_id_fkey(${CLIENT_COLS}), ${FILE}`;
+const PACKAGE_SELECT = `*, clients(${CLIENT_COLS}), ${FILE}`;
+const DEPOSIT_SELECT = `*, ${FILE}, appointments(id, client_id, service_name, starts_at, status, price, gift_amount, paid, clients(${CLIENT_COLS}))`;
 
-/** Atendimentos que entram em "Notas fiscais": concluídos e pagos, a partir da data escolhida */
+const day = (d: string) => `${d.slice(0, 10)}T00:00:00`;
+
+/** Atendimentos pagos (adiantado ou depois), pelo dia do pagamento. Sessão de pacote não tem nota (saiu na venda). */
 function invoiceQuery(since: string) {
-  return supabase.from("appointments").select(SELECT).eq("status", "concluido").eq("paid", true).gte("starts_at", `${since}T00:00:00`);
+  return supabase.from("appointments").select(SELECT).eq("paid", true).neq("status", "cancelado").gte("paid_at", since);
 }
 
-/** Atendimento: a nota é do que a cliente pagou além do vale (o vale já teve nota na venda) */
-function fromAppointment(a: InvoiceRow): InvoiceItem {
+/** O sinal tem nota própria? (uma nota por pagamento, ou já foi pedido/emitido) */
+const depositSeparate = (d: Pick<DepositInfo, "invoice_status"> | null | undefined, mode: Settings["deposit_invoice"]) =>
+  Boolean(d) && (mode === "separada" || Boolean(d!.invoice_status));
+
+/** Atendimento: a nota é do que a cliente pagou além do vale (e do sinal, quando ele tem nota própria) */
+function fromAppointment(a: InvoiceRow, mode: Settings["deposit_invoice"]): InvoiceItem {
   const price = Number(a.price);
   const giftAmount = a.gift_card_id ? Math.min(Number(a.gift_amount), price) : 0;
-  const diff = price - giftAmount;
+  const dep = Array.isArray(a.appointment_deposits) ? a.appointment_deposits[0] : a.appointment_deposits;
+  const deposit = dep && depositSeparate(dep, mode) ? Number(dep.amount) : 0;
+  const diff = Math.max(0, price - giftAmount - deposit);
+  const paidDay = a.paid_at ?? a.starts_at.slice(0, 10);
   return {
     key: a.id,
     kind: "atendimento",
+    table: "appointments",
     id: a.id,
     clientId: a.client_id,
     clients: a.clients,
     title: a.service_name,
-    date: a.starts_at,
+    date: day(paidDay),
+    serviceDate: a.starts_at.slice(0, 10) !== paidDay ? a.starts_at : null,
     // Nota antiga de atendimento pago todo com vale (antes desta regra): mostra o preço
     amount: diff > 0 || !a.invoice_status ? diff : price,
     price,
     giftAmount: diff > 0 ? giftAmount : 0,
     giftCode: a.gift_cards?.code ?? null,
+    deposit,
+    note:
+      deposit && dep
+        ? `sinal de ${brl(deposit)} com nota à parte${dep.invoice_number ? ` (nº ${dep.invoice_number})` : ""}`
+        : dep
+          ? `inclui sinal de ${brl(dep.amount)} pago em ${fmt(`${dep.paid_at}T00:00:00`, "dd/MM")}`
+          : null,
     method: a.payment_method ? APPOINTMENT_PAYMENT_LABEL[a.payment_method] : null,
     invoice_status: a.invoice_status,
     invoice_requested_at: a.invoice_requested_at,
@@ -101,21 +163,64 @@ function fromAppointment(a: InvoiceRow): InvoiceItem {
   };
 }
 
-/** Venda de vale: nota no nome de quem comprou, pelo valor pago */
+/** Sinal: parte paga antes do atendimento */
+function fromDeposit(d: DepositRow): InvoiceItem {
+  const a = d.appointments;
+  const amount = Number(d.amount);
+  const rest = a ? Math.max(0, Number(a.price) - Math.min(Number(a.gift_amount), Number(a.price)) - amount) : 0;
+  return {
+    key: `sinal:${d.id}`,
+    kind: "sinal",
+    table: "appointment_deposits",
+    id: d.id,
+    clientId: a?.client_id ?? "",
+    clients: a?.clients ?? null,
+    title: `Sinal · ${a?.service_name ?? "Atendimento"}`,
+    date: day(d.paid_at),
+    serviceDate: a?.starts_at ?? null,
+    amount,
+    price: amount,
+    giftAmount: 0,
+    giftCode: null,
+    deposit: 0,
+    note:
+      a?.status === "cancelado"
+        ? "atendimento cancelado"
+        : rest > 0
+          ? a?.paid
+            ? `restante de ${brl(rest)} já pago`
+            : `restante de ${brl(rest)} a receber`
+          : null,
+    method: PAYMENT_LABEL[d.payment_method],
+    invoice_status: d.invoice_status,
+    invoice_requested_at: d.invoice_requested_at,
+    invoice_number: d.invoice_number,
+    invoice_url: d.invoice_url,
+    invoice_issued_at: d.invoice_issued_at,
+    invoice_file: d.invoice_files,
+  };
+}
+
+/** Venda de vale (ou crédito da própria cliente): nota no nome de quem pagou, pelo valor pago */
 function fromGift(g: GiftRow): InvoiceItem {
   const desc = g.description === "Valor livre" ? "valor livre" : g.description;
+  const credit = g.kind === "credito";
   return {
     key: `vale:${g.id}`,
-    kind: "vale",
+    kind: credit ? "credito" : "vale",
+    table: "gift_cards",
     id: g.id,
     clientId: g.buyer_id,
     clients: g.buyer,
-    title: `Vale-presente · ${desc}`,
-    date: `${g.paid_at}T00:00:00`,
+    title: credit ? "Crédito para usar em atendimentos" : `Vale-presente · ${desc}`,
+    date: day(g.paid_at),
+    serviceDate: null,
     amount: Number(g.amount),
     price: Number(g.amount),
     giftAmount: 0,
     giftCode: g.code,
+    deposit: 0,
+    note: null,
     method: PAYMENT_LABEL[g.payment_method],
     invoice_status: g.invoice_status,
     invoice_requested_at: g.invoice_requested_at,
@@ -126,55 +231,110 @@ function fromGift(g: GiftRow): InvoiceItem {
   };
 }
 
+/** Pacote: uma nota na venda, pelo valor total (as sessões não geram nota) */
+function fromPackage(p: PackageRow): InvoiceItem {
+  return {
+    key: `pacote:${p.id}`,
+    kind: "pacote",
+    table: "client_packages",
+    id: p.id,
+    clientId: p.client_id,
+    clients: p.clients,
+    title: `Pacote ${p.sessions}× ${p.service_name}`,
+    date: day(p.paid_at),
+    serviceDate: null,
+    amount: Number(p.price),
+    price: Number(p.price),
+    giftAmount: 0,
+    giftCode: null,
+    deposit: 0,
+    note: null,
+    method: PAYMENT_LABEL[p.payment_method],
+    invoice_status: p.invoice_status,
+    invoice_requested_at: p.invoice_requested_at,
+    invoice_number: p.invoice_number,
+    invoice_url: p.invoice_url,
+    invoice_issued_at: p.invoice_issued_at,
+    invoice_file: p.invoice_files,
+  };
+}
+
+/** Todos os pagamentos com nota a controlar, desde a data escolhida (e as emitidas até `to`) */
+async function loadInvoiceItems(since: string, mode: Settings["deposit_invoice"], done?: { from: string; to: string }) {
+  const [open_, issued, gifts, packages, deposits] = await Promise.all([
+    fetchAll<InvoiceRow>(() => invoiceQuery(since).or("invoice_status.is.null,invoice_status.eq.pedida").order("paid_at")),
+    done && done.from <= done.to
+      ? fetchAll<InvoiceRow>(() => invoiceQuery(done.from).lte("paid_at", done.to).in("invoice_status", ["emitida", "mes"]).order("paid_at"))
+      : Promise.resolve([] as InvoiceRow[]),
+    fetchAll<GiftRow>(() => supabase.from("gift_cards").select(GIFT_SELECT).gte("paid_at", since).order("paid_at")),
+    fetchAll<PackageRow>(() => supabase.from("client_packages").select(PACKAGE_SELECT).gte("paid_at", since).gt("price", 0).order("paid_at")),
+    fetchAll<DepositRow>(() => supabase.from("appointment_deposits").select(DEPOSIT_SELECT).gte("paid_at", since).order("paid_at")),
+  ]);
+  const appts = [...open_, ...issued]
+    // Sessão de pacote: a nota saiu na venda do pacote (mostra só notas antigas já pedidas)
+    .filter((a) => !a.package_id || a.invoice_status)
+    .map((a) => fromAppointment(a, mode))
+    // Atendimento pago todo com vale (ou vale + sinal) não tem nota própria
+    .filter((i) => i.invoice_status || i.amount > 0);
+  const deps = deposits
+    // Uma nota só ao quitar: o sinal entra no total do atendimento (a não ser que o atendimento tenha sido cancelado)
+    .filter((d) => depositSeparate(d, mode) || d.appointments?.status === "cancelado")
+    .map(fromDeposit);
+  return [...appts, ...deps, ...gifts.map(fromGift), ...packages.map(fromPackage)].sort((x, y) => x.date.localeCompare(y.date));
+}
+
 /** Quantos faltam pedir (para o bloco no Financeiro) */
-export async function countInvoicesToRequest(since: string | null) {
+export async function countInvoicesToRequest(since: string | null, mode: Settings["deposit_invoice"] = "separada") {
   if (!since) return { count: 0, total: 0 };
-  const [appts, gifts] = (await Promise.all([
-    run(
-      supabase
-        .from("appointments")
-        .select("price, gift_amount, gift_card_id")
-        .eq("status", "concluido")
-        .eq("paid", true)
-        .is("invoice_status", null)
-        .gte("starts_at", `${since}T00:00:00`),
-    ),
-    run(supabase.from("gift_cards").select("amount").is("invoice_status", null).gte("paid_at", since)),
-  ])) as [{ price: number; gift_amount: number; gift_card_id: string | null }[], { amount: number }[]];
-  const amounts = [
-    ...appts.map((a) => Number(a.price) - (a.gift_card_id ? Number(a.gift_amount) : 0)).filter((v) => v > 0),
-    ...gifts.map((g) => Number(g.amount)),
-  ];
-  return { count: amounts.length, total: amounts.reduce((s, v) => s + v, 0) };
+  const items = (await loadInvoiceItems(since, mode)).filter((i) => !i.invoice_status);
+  return { count: items.length, total: items.reduce((s, i) => s + i.amount, 0) };
 }
 
 /** Um item no pedido ao contador: nome completo, CPF, endereço com CEP, serviço e valor */
 function invoiceLine(a: InvoiceItem) {
   const c = a.clients;
   const address = c ? formatAddress(c) : "";
+  const when = `pago em ${fmt(a.date, "dd/MM/yyyy")}${a.serviceDate ? `; atendimento em ${fmt(a.serviceDate, "dd/MM/yyyy")}` : ""}`;
+  const parts = [
+    a.giftAmount > 0 && `${brl(a.giftAmount)} pagos com vale-presente`,
+    a.deposit > 0 && `${brl(a.deposit)} de sinal com nota à parte`,
+  ].filter(Boolean);
   return [
     `Nome: ${c?.name ?? "Cliente"}`,
     `CPF: ${c?.cpf ? formatCpf(c.cpf) : "não informado"}`,
     `Endereço: ${address || "não informado"}`,
-    `Serviço: ${a.title} (${a.kind === "vale" ? "pago em " : ""}${fmt(a.date, "dd/MM/yyyy")})`,
-    `Valor: ${brl(a.amount)}${a.giftAmount > 0 ? ` (atendimento de ${brl(a.price)}; ${brl(a.giftAmount)} pagos com vale-presente)` : ""}`,
+    `Serviço: ${a.title} (${when})`,
+    `Valor: ${brl(a.amount)}${parts.length ? ` (atendimento de ${brl(a.price)}; ${parts.join("; ")})` : ""}`,
   ].join("\n");
 }
 
-/** "3 atendimentos e 1 vale" */
+const KIND_LABEL: Record<InvoiceItem["kind"], [string, string]> = {
+  atendimento: ["atendimento", "atendimentos"],
+  sinal: ["sinal", "sinais"],
+  vale: ["vale", "vales"],
+  credito: ["crédito", "créditos"],
+  pacote: ["pacote", "pacotes"],
+};
+
+/** "3 atendimentos, 1 sinal e 1 vale" */
 function countLabel(list: InvoiceItem[]) {
-  const a = list.filter((i) => i.kind === "atendimento").length;
-  const v = list.length - a;
-  const parts = [a ? `${a} atendimento${a > 1 ? "s" : ""}` : "", v ? `${v} vale${v > 1 ? "s" : ""}` : ""].filter(Boolean);
-  return parts.join(" e ") || "nenhum item";
+  const parts = (Object.keys(KIND_LABEL) as InvoiceItem["kind"][])
+    .map((k) => {
+      const n = list.filter((i) => i.kind === k).length;
+      return n ? `${n} ${KIND_LABEL[k][n > 1 ? 1 : 0]}` : "";
+    })
+    .filter(Boolean);
+  if (!parts.length) return "nenhum item";
+  return parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} e ${parts[parts.length - 1]}`;
 }
 
-/** Marca atendimentos e vendas de vale de uma vez (cada um na sua tabela) */
+/** Marca os itens de uma vez (cada um na sua tabela) */
 async function updateItems(items: InvoiceItem[], patch: Record<string, string | null>) {
-  const appts = items.filter((i) => i.kind === "atendimento").map((i) => i.id);
-  const gifts = items.filter((i) => i.kind === "vale").map((i) => i.id);
-  if (appts.length) await run(supabase.from("appointments").update(patch).in("id", appts));
-  if (gifts.length) await run(supabase.from("gift_cards").update(patch).in("id", gifts));
+  const tables: InvoiceTable[] = ["appointments", "appointment_deposits", "gift_cards", "client_packages"];
+  for (const t of tables) {
+    const ids = items.filter((i) => i.table === t).map((i) => i.id);
+    if (ids.length) await run(supabase.from(t).update(patch).in("id", ids));
+  }
 }
 
 const monthOf = (a: { date: string }) => `${a.date.slice(0, 7)}-01`;
@@ -183,7 +343,7 @@ const monthLabel = (month: string) => cap(fmt(`${month}T00:00:00`, "MMMM 'de' yy
 
 /** Período da lista e dos totais */
 type PeriodKey = "mes" | "passado" | "3meses" | "ano" | "tudo" | "datas";
-type KindFilter = "todos" | "atendimento" | "vale" | "mes";
+type KindFilter = "todos" | "atendimento" | "vale" | "pacote" | "mes";
 type ExtraFilter = "todas" | "semcpf" | "comarquivo" | "semarquivo";
 /** Em que pé está a nota de um item */
 type Situation = "emitida" | "pedida" | "sem";
@@ -197,8 +357,9 @@ const PERIODS: [PeriodKey, string][] = [
 ];
 const KINDS: [KindFilter, string][] = [
   ["todos", "Todos"],
-  ["atendimento", "Atendimentos"],
-  ["vale", "Vales"],
+  ["atendimento", "Atendimentos e sinais"],
+  ["vale", "Vales e créditos"],
+  ["pacote", "Pacotes"],
   ["mes", "Nota do mês"],
 ];
 const EXTRAS: [ExtraFilter, string][] = [
@@ -271,24 +432,19 @@ export default function Notas() {
   const from = range.from > since ? range.from : since;
   const to = range.to;
 
+  const mode = settings.deposit_invoice ?? "separada";
   const data = useLoad(async () => {
     // Sem nota e pedidas: todas (pedir e fechar o mês). Emitidas e nota do mês: só as do período.
-    const [open_, done, gifts, months] = await Promise.all([
-      fetchAll<InvoiceRow>(() => invoiceQuery(since).or("invoice_status.is.null,invoice_status.eq.pedida").order("starts_at")),
-      from <= to
-        ? fetchAll<InvoiceRow>(() => invoiceQuery(from).lte("starts_at", `${to}T23:59:59`).in("invoice_status", ["emitida", "mes"]).order("starts_at"))
-        : Promise.resolve([] as InvoiceRow[]),
-      fetchAll<GiftRow>(() => supabase.from("gift_cards").select(GIFT_SELECT).gte("paid_at", since).order("paid_at")),
+    const [rows, months, cancelled] = await Promise.all([
+      loadInvoiceItems(since, mode, { from, to }),
       run<InvoiceMonth[]>(supabase.from("invoice_months").select(`*, invoice_file:${FILE}`).order("month", { ascending: false }).limit(240)),
+      // Cancelado depois de a nota ser pedida ou emitida: pedir o cancelamento ou manter como crédito
+      run<InvoiceRow[]>(
+        supabase.from("appointments").select(SELECT).eq("status", "cancelado").not("invoice_status", "is", null).is("invoice_cancel", null).order("starts_at"),
+      ),
     ]);
-    const rows = [
-      // Atendimento pago todo com vale não tem nota (saiu na venda do vale)
-      ...open_.map(fromAppointment).filter((i) => i.invoice_status || i.amount > 0),
-      ...done.map(fromAppointment),
-      ...gifts.map(fromGift),
-    ].sort((x, y) => x.date.localeCompare(y.date));
-    return { rows, months };
-  }, [since, from, to]);
+    return { rows, months, cancelled: cancelled.map((a) => ({ row: a, item: fromAppointment(a, mode) })) };
+  }, [since, from, to, mode]);
 
   const rows = useMemo(() => data.data?.rows ?? [], [data.data]);
   const months = useMemo(() => data.data?.months ?? [], [data.data]);
@@ -334,7 +490,7 @@ export default function Notas() {
     return rows.filter((a) => {
       const day = a.date.slice(0, 10);
       if (day < from || day > to) return false;
-      if (kind === "mes" ? a.invoice_status !== "mes" : kind !== "todos" && a.kind !== kind) return false;
+      if (kind === "mes" ? a.invoice_status !== "mes" : kind !== "todos" && KIND_GROUP[a.kind] !== kind) return false;
       if (extra === "semcpf" && a.clients?.cpf) return false;
       if (extra === "comarquivo" && !fileOf(a)) return false;
       if (extra === "semarquivo" && (situation(a) !== "emitida" || fileOf(a))) return false;
@@ -629,6 +785,9 @@ export default function Notas() {
 
           <div className="mt-5 grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start lg:gap-6">
             <section className={cx("min-w-0 space-y-4 transition-opacity", data.loading && "opacity-60")}>
+              {data.data.cancelled.length > 0 && (
+                <CancelledInvoices list={data.data.cancelled} accountant={accountant} accountantReady={accountantReady} onDone={data.reload} />
+              )}
               {closeBanners.length > 0 && <div className="space-y-3 lg:hidden">{closeBanners}</div>}
               <div>
                 <div>
@@ -686,17 +845,13 @@ export default function Notas() {
                           <button type="button" className="min-w-0 flex-1 text-left" onClick={() => toggle(a.key)}>
                             <span className="block truncate font-medium">
                               {a.clients?.name ?? "Cliente"}
-                              {a.kind === "vale" && <ValeTag />}
+                              <KindTag kind={a.kind} />
                             </span>
                             <span className="block text-sm text-muted-foreground">
-                              {a.title} · {fmt(a.date, "dd/MM")}
+                              {a.title} · {a.serviceDate ? "pago " : ""}{fmt(a.date, "dd/MM")}
                               {a.method && ` · ${a.method}`}
                             </span>
-                            {a.giftAmount > 0 && (
-                              <span className="block text-xs text-muted-foreground">
-                                {brl(a.price)} − {brl(a.giftAmount)} do vale{a.giftCode ? ` ${a.giftCode}` : ""}
-                              </span>
-                            )}
+                            <ItemDetails item={a} />
                           </button>
                           <span className="shrink-0 tabular-nums">{brl(a.amount)}</span>
                         </div>
@@ -799,6 +954,7 @@ export default function Notas() {
         since={since}
         accountant={settings.accountant_whatsapp}
         pickChat={settings.accountant_pick_chat}
+        depositMode={mode}
         company={settings.month_invoice_name}
         onSaved={refreshSettings}
       />
@@ -1013,9 +1169,12 @@ function itemColumns(
         <>
           <span className="block truncate font-medium">
             {a.clients?.name ?? "Cliente"}
-            {a.kind === "vale" && <ValeTag />}
+            <KindTag kind={a.kind} />
           </span>
-          <span className="block truncate text-xs text-muted-foreground">{a.title}</span>
+          <span className="block truncate text-xs text-muted-foreground">
+            {a.title}
+            {a.serviceDate && ` · atendimento ${fmt(a.serviceDate, "dd/MM")}`}
+          </span>
         </>
       ),
     },
@@ -1031,11 +1190,12 @@ function ItemRow({ item: a, situation, number, file }: { item: InvoiceItem; situ
       <span className="min-w-0 flex-1">
         <span className="block truncate font-medium">
           {a.clients?.name ?? "Cliente"}
-          {a.kind === "vale" && <ValeTag />}
+          <KindTag kind={a.kind} />
         </span>
         <span className="block truncate text-sm text-muted-foreground">
-          {a.title} · {fmt(a.date, "dd/MM")}
+          {a.title} · {a.serviceDate ? "pago " : ""}{fmt(a.date, "dd/MM")}
         </span>
+        {a.serviceDate && <span className="block text-xs text-muted-foreground">atendimento em {fmt(a.serviceDate, "dd/MM/yy")}</span>}
         <span className="mt-1 block">
           <NoteStatus item={a} situation={situation} number={number} file={file} />
         </span>
@@ -1058,13 +1218,13 @@ function downloadInvoicesCsv(
 ) {
   const day = (d: string | null | undefined) => (d ? fmt(`${d.slice(0, 10)}T00:00:00`, "dd/MM/yyyy") : "");
   const cell = (v: string) => (/[;"\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
-  const head = ["Data", "Tipo", "Cliente", "CPF", "Serviço", "Valor", "Situação", "Nº da nota", "Emitida em", "Pedida em", "Arquivo"];
+  const head = ["Pago em", "Tipo", "Cliente", "CPF", "Serviço", "Valor", "Situação", "Nº da nota", "Emitida em", "Pedida em", "Arquivo"];
   const lines = items.map((a) => {
     const s = situation(a);
     const month = a.invoice_status === "mes" ? monthByKey.get(monthOf(a)) : undefined;
     return [
       day(a.date),
-      a.invoice_status === "mes" ? "Nota do mês" : a.kind === "vale" ? "Vale" : "Atendimento",
+      a.invoice_status === "mes" ? "Nota do mês" : cap(KIND_LABEL[a.kind][0]),
       a.clients?.name ?? "",
       a.clients?.cpf ? formatCpf(a.clients.cpf) : "",
       a.title,
@@ -1167,8 +1327,10 @@ function CloseMonthSheet({
       await run(
         supabase.rpc("close_invoice_month", {
           p_month: month,
-          p_ids: chosen.filter((a) => a.kind === "atendimento").map((a) => a.id),
-          p_gift_ids: chosen.filter((a) => a.kind === "vale").map((a) => a.id),
+          p_ids: chosen.filter((a) => a.table === "appointments").map((a) => a.id),
+          p_gift_ids: chosen.filter((a) => a.table === "gift_cards").map((a) => a.id),
+          p_package_ids: chosen.filter((a) => a.table === "client_packages").map((a) => a.id),
+          p_deposit_ids: chosen.filter((a) => a.table === "appointment_deposits").map((a) => a.id),
         }),
       );
       toast(`${cap(monthName(month))} fechado. A nota do mês está em “Pedidas”.`);
@@ -1231,16 +1393,12 @@ function CloseMonthSheet({
                     <span className="min-w-0 flex-1">
                       <span className="block truncate font-medium">
                         {a.clients?.name ?? "Cliente"}
-                        {a.kind === "vale" && <ValeTag />}
+                        <KindTag kind={a.kind} />
                       </span>
                       <span className="block text-sm text-muted-foreground">
-                        {a.title} · {fmt(a.date, "dd/MM")}
+                        {a.title} · {a.serviceDate ? "pago " : ""}{fmt(a.date, "dd/MM")}
                       </span>
-                      {a.giftAmount > 0 && (
-                        <span className="block text-xs text-muted-foreground">
-                          {brl(a.price)} − {brl(a.giftAmount)} do vale
-                        </span>
-                      )}
+                      <ItemDetails item={a} />
                       {!on && <span className="block text-xs text-ochre">Fica de fora: espera a nota individual</span>}
                     </span>
                     <span className="shrink-0 tabular-nums">{brl(a.amount)}</span>
@@ -1257,6 +1415,113 @@ function CloseMonthSheet({
         </div>
       )}
     </Sheet>
+  );
+}
+
+/** Atendimento cancelado com nota pedida ou emitida: pedir o cancelamento ao contador ou manter (o valor vira crédito) */
+function CancelledInvoices({
+  list,
+  accountant,
+  accountantReady,
+  onDone,
+}: {
+  list: { row: InvoiceRow; item: InvoiceItem }[];
+  accountant: string | null;
+  accountantReady: boolean;
+  onDone: () => Promise<void>;
+}) {
+  const toast = useToast();
+  const confirm = useConfirm();
+  const [busy, setBusy] = useState<string | null>(null);
+
+  async function mark(row: InvoiceRow, value: "pedido" | "mantida") {
+    setBusy(row.id);
+    try {
+      await run(supabase.from("appointments").update({ invoice_cancel: value }).eq("id", row.id));
+      await onDone();
+    } catch (err) {
+      toast(friendlyError(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function keep({ row, item }: { row: InvoiceRow; item: InvoiceItem }) {
+    const name = row.clients?.name ?? "a cliente";
+    const ok = await confirm({
+      title: "Manter a nota?",
+      message: `O valor de ${brl(item.amount)} vira crédito de ${name} para usar em outro atendimento, com a mesma nota${row.invoice_number ? ` (nº ${row.invoice_number})` : ""}.`,
+      confirmLabel: "Manter como crédito",
+      tone: "default",
+    });
+    if (!ok) return;
+    setBusy(row.id);
+    try {
+      const today = toDateInput(new Date());
+      const method = row.payment_method && ["pix", "credito", "debito", "dinheiro"].includes(row.payment_method) ? row.payment_method : "pix";
+      await run(
+        supabase.from("gift_cards").insert({
+          kind: "credito",
+          buyer_id: row.client_id,
+          recipient_id: row.client_id,
+          recipient_name: row.clients?.name ?? null,
+          description: "Crédito",
+          amount: item.amount,
+          paid_at: row.paid_at ?? today,
+          payment_method: method,
+          gift_date: today,
+          expires_at: toDateInput(addMonths(new Date(), 12)),
+          notes: `Atendimento cancelado: ${row.service_name} de ${fmt(row.starts_at, "dd/MM/yyyy")}`,
+          invoice_status: row.invoice_status,
+          invoice_month: row.invoice_month,
+          invoice_requested_at: row.invoice_requested_at,
+          invoice_number: row.invoice_number,
+          invoice_url: row.invoice_url,
+          invoice_issued_at: row.invoice_issued_at,
+          invoice_file_id: row.invoice_file_id,
+        }),
+      );
+      await run(supabase.from("appointments").update({ invoice_cancel: "mantida", invoice_file_id: null }).eq("id", row.id));
+      toast(`${brl(item.amount)} de crédito para ${name.split(" ")[0]}.`);
+      await onDone();
+    } catch (err) {
+      toast(friendlyError(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      {list.map(({ row, item }) => {
+        const msg = invoiceCancelMessage(row.clients?.name ?? "Cliente", row.service_name, row.starts_at, row.invoice_number, brl(item.amount));
+        const link = "font-medium text-primary underline-offset-2 hover:underline disabled:opacity-50";
+        return (
+          <div key={row.id} className="rounded-2xl border border-ochre/40 bg-ochre/10 px-4 py-3.5 text-sm" role="alert">
+            <p className="font-medium">Atendimento cancelado com nota {row.invoice_status === "pedida" ? "pedida" : "emitida"}</p>
+            <p className="mt-0.5 text-muted-foreground">
+              {row.clients?.name ?? "Cliente"} · {row.service_name} ({fmt(row.starts_at, "dd/MM")})
+              {row.invoice_number ? ` · nota nº ${row.invoice_number}` : ""} de {brl(item.amount)}. Peça ao contador o cancelamento da nota ou
+              mantenha o valor como crédito da cliente.
+            </p>
+            <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+              {accountantReady ? (
+                <a href={waLink(accountant, msg)} target="_blank" rel="noopener noreferrer" onClick={() => mark(row, "pedido")} className={link}>
+                  Pedir cancelamento
+                </a>
+              ) : (
+                <button type="button" className={link} disabled={busy === row.id} onClick={() => mark(row, "pedido")}>
+                  Já pedi o cancelamento
+                </button>
+              )}
+              <button type="button" className={link} disabled={busy === row.id} onClick={() => keep({ row, item })}>
+                Manter (virou crédito)
+              </button>
+            </p>
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -1417,7 +1682,7 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceItem | null;
     };
   }, [file, whatsapp]);
 
-  const owner: InvoiceFileOwner | null = row ? (row.kind === "vale" ? { table: "gift_cards", id: row.id } : { table: "appointments", id: row.id }) : null;
+  const owner: InvoiceFileOwner | null = row ? { table: row.table, id: row.id } : null;
   const cleanUrl = url.trim();
   const validUrl = !cleanUrl || /^https?:\/\/\S+$/i.test(cleanUrl);
   // Com arquivo, a cliente recebe o link curto; sem arquivo, o link colado (se houver)
@@ -1479,7 +1744,9 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceItem | null;
                   whatsapp,
                   row!.kind === "vale"
                     ? invoiceGiftToClientMessage(row!.clients!.name, row!.date, clientLink)
-                    : invoiceToClientMessage(row!.clients!.name, row!.date, clientLink),
+                    : row!.kind === "atendimento"
+                      ? invoiceToClientMessage(row!.clients!.name, row!.serviceDate ?? row!.date, clientLink)
+                      : invoicePaymentToClientMessage(row!.clients!.name, row!.date, clientLink),
                 )}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -1530,7 +1797,7 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceItem | null;
               expectedDoc={row.clients?.cpf ?? null}
               expectedName={row.clients?.name ?? null}
               expectedAmount={row.amount}
-              itemLabel={row.kind === "vale" ? "desta venda de vale" : "deste atendimento"}
+              itemLabel={ITEM_LABEL[row.kind]}
             />
           )}
           {file && whatsapp && (
@@ -1702,6 +1969,7 @@ function InvoiceSettingsSheet({
   since,
   accountant,
   pickChat,
+  depositMode,
   company,
   onSaved,
 }: {
@@ -1710,11 +1978,13 @@ function InvoiceSettingsSheet({
   since: string;
   accountant: string | null;
   pickChat: boolean;
+  depositMode: Settings["deposit_invoice"];
   company: string;
   onSaved: () => Promise<void>;
 }) {
   const toast = useToast();
   const [pick, setPick] = useState(pickChat);
+  const [deposit, setDeposit] = useState(depositMode);
   const [whats, setWhats] = useState("");
   const [from, setFrom] = useState(since);
   const [name, setName] = useState(company);
@@ -1724,11 +1994,12 @@ function InvoiceSettingsSheet({
   useEffect(() => {
     if (!open) return;
     setPick(pickChat);
+    setDeposit(depositMode);
     setWhats(formatBrPhone(accountant ?? ""));
     setFrom(since);
     setName(company);
     setError(null);
-  }, [open, accountant, pickChat, since, company]);
+  }, [open, accountant, pickChat, depositMode, since, company]);
 
   async function save() {
     if (!pick && whats && !isValidBrPhone(whats)) return setError("Confira o WhatsApp: DDD + celular, como (83) 99999-0000.");
@@ -1740,7 +2011,7 @@ function InvoiceSettingsSheet({
       await run(
         supabase
           .from("settings")
-          .update({ accountant_pick_chat: pick, accountant_whatsapp: whats && isValidBrPhone(whats) ? brPhoneDigits(whats) : null, invoices_since: from, month_invoice_name: name.trim() })
+          .update({ deposit_invoice: deposit, accountant_pick_chat: pick, accountant_whatsapp: whats && isValidBrPhone(whats) ? brPhoneDigits(whats) : null, invoices_since: from, month_invoice_name: name.trim() })
           .eq("id", 1),
       );
       await onSaved();
@@ -1794,6 +2065,32 @@ function InvoiceSettingsSheet({
             />
           </Field>
         )}
+        <div>
+          <p className="mb-1.5 text-sm font-medium text-foreground/80">Quando tem sinal</p>
+          <div className="space-y-2" role="radiogroup" aria-label="Quando tem sinal">
+            {(
+              [
+                ["separada", "Uma nota por pagamento", "Sinal e restante saem em notas separadas, cada uma no mês em que foi paga."],
+                ["quitar", "Uma nota quando quitar", "O sinal espera; a nota sai pelo valor total quando a cliente pagar o restante."],
+              ] as const
+            ).map(([v, title, hint]) => (
+              <button
+                key={v}
+                type="button"
+                role="radio"
+                aria-checked={deposit === v}
+                onClick={() => setDeposit(v)}
+                className={cx(
+                  "block w-full rounded-xl border px-3.5 py-2.5 text-left text-sm transition-colors",
+                  deposit === v ? "border-primary bg-primary/5 ring-1 ring-primary" : "border-border bg-card hover:bg-muted/50",
+                )}
+              >
+                <span className="block font-medium">{title}</span>
+                <span className="block text-xs text-muted-foreground">{hint}</span>
+              </button>
+            ))}
+          </div>
+        </div>
         <Field label="Acompanhar desde" hint="Atendimentos antes dessa data não entram em “A pedir” (as notas antigas já foram pedidas do jeito de antes).">
           <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
         </Field>
@@ -1806,6 +2103,50 @@ function InvoiceSettingsSheet({
   );
 }
 
-function ValeTag() {
-  return <span className="ml-1.5 inline-block rounded-full bg-ochre/15 px-1.5 py-px align-[1px] text-[0.68rem] font-medium text-ochre">vale</span>;
+const KIND_GROUP: Record<InvoiceItem["kind"], Exclude<KindFilter, "todos" | "mes">> = {
+  atendimento: "atendimento",
+  sinal: "atendimento",
+  vale: "vale",
+  credito: "vale",
+  pacote: "pacote",
+};
+
+const ITEM_LABEL: Record<InvoiceItem["kind"], string> = {
+  atendimento: "deste atendimento",
+  sinal: "deste sinal",
+  vale: "desta venda de vale",
+  credito: "deste crédito",
+  pacote: "deste pacote",
+};
+
+const KIND_TAG: Partial<Record<InvoiceItem["kind"], { label: string; className: string }>> = {
+  sinal: { label: "sinal", className: "bg-primary/15 text-primary" },
+  vale: { label: "vale", className: "bg-ochre/15 text-ochre" },
+  credito: { label: "crédito", className: "bg-ochre/15 text-ochre" },
+  pacote: { label: "pacote", className: "bg-taupe/15 text-taupe" },
+};
+
+function KindTag({ kind }: { kind: InvoiceItem["kind"] }) {
+  const tag = KIND_TAG[kind];
+  if (!tag) return null;
+  return <span className={cx("ml-1.5 inline-block rounded-full px-1.5 py-px align-[1px] text-[0.68rem] font-medium", tag.className)}>{tag.label}</span>;
+}
+
+/** Linhas extras do item: dia do atendimento, vale usado, sinal */
+function ItemDetails({ item: a }: { item: InvoiceItem }) {
+  return (
+    <>
+      {a.serviceDate && (
+        <span className="block text-xs text-muted-foreground">
+          {a.kind === "atendimento" ? "pago adiantado · " : ""}atendimento em {fmt(a.serviceDate, "dd/MM/yy")}
+        </span>
+      )}
+      {a.giftAmount > 0 && (
+        <span className="block text-xs text-muted-foreground">
+          {brl(a.price)} − {brl(a.giftAmount)} do vale{a.giftCode ? ` ${a.giftCode}` : ""}
+        </span>
+      )}
+      {a.note && <span className="block text-xs text-muted-foreground">{a.note}</span>}
+    </>
+  );
 }

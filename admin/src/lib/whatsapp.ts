@@ -60,6 +60,10 @@ export function packageExpiringMessage(name: string, serviceName: string, sessio
 }
 
 /** Depois do atendimento: pedir avaliação no Google */
+export function creditMessage(name: string, balance: number, expiresAt: string | null) {
+  return message("cliente_credito", { nome: firstName(name), saldo: brl(balance), data: expiresAt ? fmt(`${expiresAt}T00:00:00`, "dd/MM/yyyy") : null });
+}
+
 export function reviewMessage(name: string) {
   return message("agenda_avaliacao_google", { nome: firstName(name) });
 }
@@ -99,6 +103,15 @@ export function accountantMessage(items: { line: string; amount: number }[]) {
 
 export function invoiceToClientMessage(name: string, startsAt: string, url: string | null) {
   return message("nota_enviar_cliente", { nome: firstName(name), data: fmt(startsAt, "dd/MM"), link: url });
+}
+
+export function invoicePaymentToClientMessage(name: string, paidAt: string, url: string | null) {
+  return message("nota_enviar_pagamento", { nome: firstName(name), data: fmt(paidAt, "dd/MM"), link: url });
+}
+
+/** Atendimento cancelado com nota: pedir ao contador o cancelamento */
+export function invoiceCancelMessage(name: string, service: string, date: string, number: string | null, amount: string) {
+  return `Olá! O atendimento de ${name} (${service}, ${fmt(date, "dd/MM/yyyy")}) foi cancelado. Pode cancelar a nota fiscal${number ? ` nº ${number}` : ""} de ${amount}? Obrigada!`;
 }
 
 export function invoiceGiftToClientMessage(name: string, paidAt: string, url: string | null) {

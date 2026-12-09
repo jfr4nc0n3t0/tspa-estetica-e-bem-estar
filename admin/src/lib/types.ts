@@ -18,6 +18,8 @@ export type Settings = {
   accountant_whatsapp: string | null;
   /** Pedido das notas: escolher a conversa na hora (ex.: grupo com o contador) em vez do número */
   accountant_pick_chat: boolean;
+  /** Sinal na nota: uma nota por pagamento (separada) ou uma nota só quando quitar */
+  deposit_invoice: "separada" | "quitar";
   invoices_since: string | null; // "2026-12-07"
   /** Em nome de quem sai a nota do mês */
   month_invoice_name: string;
@@ -138,6 +140,8 @@ export type Appointment = {
   invoice_file_id: string | null; // arquivo da nota (PDF ou foto) anexado
   invoice_issued_at: string | null;
   invoice_month: string | null; // nota do mês em que entrou ("2026-11-01")
+  /** Cancelado com nota emitida: pediu o cancelamento da nota ou manteve (virou crédito) */
+  invoice_cancel: "pedido" | "mantida" | null;
   notes: string | null;
   is_sample: boolean;
   clients?: { name: string; whatsapp: string | null } | null;
@@ -176,6 +180,32 @@ export type ClientPackage = {
   notes: string | null;
   is_sample: boolean;
   created_at: string;
+  /** Nota fiscal da venda do pacote (pelo valor total) */
+  invoice_status: InvoiceStatus | null;
+  invoice_requested_at: string | null;
+  invoice_number: string | null;
+  invoice_url: string | null;
+  invoice_file_id: string | null;
+  invoice_issued_at: string | null;
+  invoice_month: string | null;
+};
+
+/** Sinal: parte do atendimento paga antes (entra no Financeiro e na nota no dia do pagamento) */
+export type AppointmentDeposit = {
+  id: string;
+  appointment_id: string;
+  amount: number;
+  payment_method: Exclude<PaymentMethod, "pacote">;
+  paid_at: string;
+  invoice_status: InvoiceStatus | null;
+  invoice_requested_at: string | null;
+  invoice_number: string | null;
+  invoice_url: string | null;
+  invoice_file_id: string | null;
+  invoice_issued_at: string | null;
+  invoice_month: string | null;
+  is_sample: boolean;
+  created_at: string;
 };
 
 /** Pacote com o uso das sessões (view package_usage) */
@@ -196,6 +226,8 @@ export const PACKAGE_STATE_LABEL: Record<PackageUsage["state"], string> = {
 /** Vale-presente: um saldo em reais, comprado por uma cliente para dar a alguém */
 export type GiftCard = {
   id: string;
+  /** presente: vale-presente; credito: a cliente pagou um valor e ainda não agendou */
+  kind: "presente" | "credito";
   code: string; // "TSPA-4821"
   buyer_id: string;
   recipient_name: string | null; // pode ficar em branco até a pessoa presenteada aparecer
@@ -294,8 +326,16 @@ export const PAYMENT_LABEL: Record<PaymentMethod, string> = {
   pacote: "Pacote",
 };
 
-/** Quanto do atendimento ainda é pago fora do vale-presente (o que entra no caixa) */
-export const amountDue = (a: Pick<Appointment, "price" | "gift_amount">) => Math.max(0, Number(a.price) - Number(a.gift_amount ?? 0));
+/** Sinal já pago do atendimento (quando a consulta traz appointment_deposits(amount)) */
+export function depositOf(a: object) {
+  const d = (a as { appointment_deposits?: { amount: number } | { amount: number }[] | null }).appointment_deposits;
+  const row = Array.isArray(d) ? d[0] : d;
+  return row ? Number(row.amount) : 0;
+}
+
+/** Quanto do atendimento ainda é pago fora do vale-presente e do sinal (o que entra no caixa) */
+export const amountDue = (a: Pick<Appointment, "price" | "gift_amount"> & { deposit?: number }) =>
+  Math.max(0, Number(a.price) - Number(a.gift_amount ?? 0) - Number(a.deposit ?? 0));
 
 export const APPOINTMENT_PAYMENT_LABEL: Record<AppointmentPayment, string> = { ...PAYMENT_LABEL, vale: "Vale-presente" };
 

@@ -118,6 +118,14 @@ export const MESSAGES: MessageDef[] = [
     vars: [NOME, SERVICO, { name: "sessoes", label: "sessões restantes", sample: "2 sessões" }, { name: "data", label: "validade", sample: "15/12" }],
   },
   {
+    key: "cliente_credito",
+    group: "Clientes",
+    title: "Crédito para usar",
+    where: "Financeiro → Pagos, sem agendar (cliente que pagou e ainda não marcou)",
+    body: "Olá, {nome}! Aqui é do TSpa 🌿\n\nPassando para lembrar que você tem {saldo} de crédito com a gente[, válido até {data}]. Vamos agendar o seu horário?",
+    vars: [NOME, { name: "saldo", label: "saldo", sample: "R$ 300,00" }, { name: "data", label: "validade", sample: "15/06" }],
+  },
+  {
     key: "vale_presente_cartao",
     group: "Clientes",
     title: "Cartão do vale-presente",
@@ -197,6 +205,18 @@ export const MESSAGES: MessageDef[] = [
     vars: [
       NOME,
       { name: "data", label: "data do atendimento", sample: "06/12" },
+      { name: "link", label: "link do PDF", sample: "https://…/nota.pdf" },
+    ],
+  },
+  {
+    key: "nota_enviar_pagamento",
+    group: "Nota fiscal",
+    title: "Enviar a nota de um pagamento (sinal, pacote ou crédito)",
+    where: "Ao registrar a nota emitida de um sinal, pacote ou crédito, em Financeiro → Notas fiscais",
+    body: "Oi, {nome}! Aqui está a nota fiscal do seu pagamento de {data}[: {link}]\n\nObrigada pela confiança 🌿",
+    vars: [
+      NOME,
+      { name: "data", label: "data do pagamento", sample: "09/12" },
       { name: "link", label: "link do PDF", sample: "https://…/nota.pdf" },
     ],
   },

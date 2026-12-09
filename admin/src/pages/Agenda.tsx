@@ -21,7 +21,7 @@ import { useLoad } from "../lib/hooks";
 import { isPending, useNowTs } from "../lib/pending";
 import { gridEnd, slotTimes, SLOT_MINUTES } from "../lib/slots";
 import { run, supabase } from "../lib/supabase";
-import { ACTIVE_STATUSES, STATUS_LABEL, type Appointment, type Settings, type Status } from "../lib/types";
+import { ACTIVE_STATUSES, STATUS_LABEL, depositOf, type Appointment, type Settings, type Status } from "../lib/types";
 import { AppointmentSheet, type AppointmentDefaults } from "./AppointmentSheet";
 import { PendingSheet } from "./PendingSheet";
 
@@ -91,7 +91,7 @@ export default function Agenda() {
       run(
         supabase
           .from("appointments")
-          .select("*, clients(name, whatsapp)")
+          .select("*, clients(name, whatsapp), appointment_deposits(amount)")
           .gte("starts_at", `${fromKey}T00:00:00`)
           .lt("starts_at", `${toKey}T00:00:00`)
           .order("starts_at"),
@@ -134,8 +134,11 @@ export default function Agenda() {
     .reduce((sum, a) => sum + durationBetween(a.starts_at, a.ends_at), 0);
   const occupancy = openMinutes > 0 ? Math.round((professionalMinutes / openMinutes) * 100) : 0;
   const expected = active.reduce((sum, a) => sum + Number(a.price), 0);
-  // Parte que já entrou no caixa antes (venda do vale ou do pacote): não é dinheiro a receber
-  const prepaid = active.reduce((sum, a) => sum + (a.package_id ? Number(a.price) : Math.min(Number(a.gift_amount ?? 0), Number(a.price))), 0);
+  // Parte que já entrou no caixa antes (venda do vale ou do pacote, sinal): não é dinheiro a receber
+  const prepaid = active.reduce(
+    (sum, a) => sum + (a.package_id ? Number(a.price) : Math.min(Number(a.gift_amount ?? 0) + depositOf(a), Number(a.price))),
+    0,
+  );
 
   const week = useMemo(
     () =>

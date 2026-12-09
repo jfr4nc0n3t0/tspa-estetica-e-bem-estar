@@ -15,6 +15,7 @@ import {
   PRESSURE_LABEL,
   STATUS_LABEL,
   type Appointment,
+  type AppointmentDeposit,
   type Client,
   type PaymentMethod,
   type Service,
@@ -26,6 +27,9 @@ import {
 } from "../lib/types";
 import { formatServiceCounts, giftRemainingIds, giftServiceIds, pendingGiftFor } from "../lib/giftCards";
 import { afterVisitMessage, confirmationMessage, cpfRequestMessage, reviewMessage, waLink } from "../lib/whatsapp";
+
+type DepositMethod = AppointmentDeposit["payment_method"];
+const DEPOSIT_METHODS: DepositMethod[] = ["pix", "credito", "debito", "dinheiro"];
 
 /** giftId: vale a usar (vindo de "Agendar o presente") */
 export type AppointmentDefaults = { date?: string; time?: string; room?: 1 | 2; clientId?: string; leadId?: string; giftId?: string };
@@ -84,6 +88,12 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
   /** Cliente para quem já procuramos um vale (não coloca de novo depois de "Não usar") */
   const [giftCheckedFor, setGiftCheckedFor] = useState<string | null>(null);
   const today = toDateInput(new Date());
+  // Sinal: parte paga antes do atendimento (com nota e entrada no Financeiro próprias)
+  const [deposit, setDeposit] = useState<AppointmentDeposit | null>(null);
+  const [depositOn, setDepositOn] = useState(false);
+  const [depositAmount, setDepositAmount] = useState("");
+  const [depositMethod, setDepositMethod] = useState<DepositMethod>("pix");
+  const [depositPaidAt, setDepositPaidAt] = useState(today);
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -135,6 +145,24 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
       setGiftId(null);
       setGiftAmount("");
       setNotes("");
+    }
+    setDeposit(null);
+    setDepositOn(false);
+    setDepositAmount("");
+    setDepositMethod("pix");
+    setDepositPaidAt(toDateInput(new Date()));
+    if (appointment) {
+      run(supabase.from("appointment_deposits").select("*").eq("appointment_id", appointment.id).maybeSingle())
+        .then((row) => {
+          const d = row as AppointmentDeposit | null;
+          if (!d) return;
+          setDeposit(d);
+          setDepositOn(true);
+          setDepositAmount(String(d.amount));
+          setDepositMethod(d.payment_method);
+          setDepositPaidAt(d.paid_at);
+        })
+        .catch(() => undefined);
     }
     setCpf("");
     setLead(null);
@@ -291,6 +319,10 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
   const giftNum = usingGift ? Math.min(Number(giftAmount.replace(",", ".")) || 0, priceNum) : 0;
   const dueNow = Math.max(0, priceNum - giftNum);
   const giftCoversAll = Boolean(usingGift) && giftNum > 0 && dueNow === 0;
+  const hasDeposit = depositOn && !usingPackage && !giftCoversAll;
+  const depositNum = hasDeposit ? Number(depositAmount.replace(",", ".")) || 0 : 0;
+  /** O que falta receber depois do vale e do sinal */
+  const restDue = Math.max(0, dueNow - depositNum);
 
   // Nota fiscal: concluído e pago, mas a cliente não tem CPF no cadastro
   const askCpf =
@@ -312,6 +344,12 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
       .sort((a, b) => score(a) - score(b) || a.expires_at.localeCompare(b.expires_at));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [giftCards, clientMode, clientId, selectedClient?.name, newName, date, appointment?.gift_card_id]);
+
+  /** Crédito da cliente (pagou antes e ainda não usou), para oferecer ao agendar */
+  const clientCredit =
+    clientMode === "existing" && clientId && !usingGift && !usingPackage
+      ? giftOptions.find((g) => g.kind === "credito" && (g.recipient_id === clientId || g.buyer_id === clientId) && giftRoom(g) > 0)
+      : undefined;
 
   function chooseGift(g: GiftCardUsage) {
     setGiftId(g.id);
@@ -392,6 +430,12 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
       if (giftNum > giftRoom(usingGift) + 0.001) return setError(`O vale ${usingGift.code} só tem ${brl(giftRoom(usingGift))} de saldo.`);
       if (date > usingGift.expires_at) return setError(`O vale ${usingGift.code} vence em ${fmt(`${usingGift.expires_at}T00:00:00`, "dd/MM/yyyy")}.`);
     }
+    if (hasDeposit) {
+      if (depositNum <= 0) return setError("Informe o valor do sinal.");
+      if (depositNum >= dueNow) return setError("O sinal precisa ser menor que o valor. Se ela pagou tudo, desligue o sinal e marque como pago.");
+      if (!depositPaidAt || depositPaidAt > today) return setError("A data do sinal não pode ser no futuro.");
+    }
+    if (deposit && !hasDeposit && deposit.invoice_status) return setError("O sinal já tem nota pedida ou emitida. Para tirar, volte a nota dele para “A pedir” em Notas fiscais.");
     if (!usingPackage && !giftCoversAll && paid && !payment) return setError("Escolha a forma de pagamento para marcar como pago.");
     if (paid && paidAt > today) return setError("A data do pagamento não pode ser no futuro.");
     if (askCpf && cpf && !isValidCpf(cpf)) return setError("O CPF não confere. Veja se algum número foi digitado errado.");
@@ -455,8 +499,20 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
         notes: notes.trim() || null,
       };
 
+      let savedId = appointment?.id ?? null;
       if (appointment) await run(supabase.from("appointments").update(payload).eq("id", appointment.id));
-      else await run(supabase.from("appointments").insert(payload));
+      else savedId = ((await run(supabase.from("appointments").insert(payload).select("id").single())) as { id: string }).id;
+
+      // Sinal: grava junto (o banco lança no Financeiro no dia do pagamento)
+      if (savedId && hasDeposit) {
+        await run(
+          supabase
+            .from("appointment_deposits")
+            .upsert({ appointment_id: savedId, amount: depositNum, payment_method: depositMethod, paid_at: depositPaidAt }, { onConflict: "appointment_id" }),
+        );
+      } else if (deposit && !hasDeposit) {
+        await run(supabase.from("appointment_deposits").delete().eq("id", deposit.id));
+      }
 
       // CPF digitado aqui vai para o cadastro da cliente (para as próximas notas)
       if (askCpf && cpf && clientMode === "existing" && finalClientId) {
@@ -643,6 +699,12 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
         {giftAuto && usingGift && selectedClient && (
           <p className="-mt-1 flex gap-2 rounded-xl bg-ochre/15 px-3.5 py-2.5 text-sm text-ochre">
             <Gift className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            {usingGift.kind === "credito" ? (
+              <span>
+                {selectedClient.name.split(" ")[0]} tem {brl(giftRoom(usingGift))} de crédito, pago em {fmt(`${usingGift.paid_at}T00:00:00`, "dd/MM")}. Já entra como pagamento
+                (sem nota nova). Se não for usar agora, toque no X.
+              </span>
+            ) : (
             <span>
               {selectedClient.name.split(" ")[0]} tem o vale <b className="font-mono font-medium">{usingGift.code}</b>
               {(giftRemainingIds(usingGift)?.length ?? 0) > 0 && Number(usingGift.quantity) > 1 && `. Faltam ${formatServiceCounts(giftRemainingIds(usingGift)!, services, ", ")}`}
@@ -650,6 +712,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
                 ? ". Já colocamos os cuidados do presente e o desconto."
                 : ` de ${brl(giftRoom(usingGift))}. Escolha o serviço: o desconto entra sozinho.`}
             </span>
+            )}
           </p>
         )}
 
@@ -808,6 +871,18 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
           </Field>
         </div>
 
+        {clientCredit && (
+          <div className="rounded-2xl border border-primary/30 bg-primary/[0.07] px-4 py-3 text-sm" role="status">
+            <p>
+              <strong className="font-medium">{selectedClient?.name.split(" ")[0] ?? "Ela"} tem {brl(giftRoom(clientCredit))} de crédito</strong>{" "}
+              <span className="text-muted-foreground">(pago em {fmt(`${clientCredit.paid_at}T00:00:00`, "dd/MM")}).</span>
+            </p>
+            <button type="button" onClick={() => chooseGift(clientCredit)} className="mt-1 font-medium text-primary underline-offset-2 hover:underline">
+              Usar no atendimento
+            </button>
+          </div>
+        )}
+
         {!usingPackage && (usingGift || giftOptions.length > 0) && (
           <GiftBlock
             gift={usingGift}
@@ -830,8 +905,56 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
         )}
 
         {!usingPackage && !giftCoversAll && (
+          <div className="rounded-xl bg-muted/60 px-4 py-3">
+            <Switch
+              checked={depositOn}
+              onChange={(v) => {
+                setDepositOn(v);
+                if (v && !depositAmount) setDepositPaidAt(today);
+              }}
+              label="Sinal"
+              description={
+                depositOn
+                  ? "Parte paga antes do atendimento. Entra no Financeiro e em Notas fiscais no dia do pagamento."
+                  : "A cliente pagou uma parte antes?"
+              }
+            />
+            {depositOn && (
+              <div className="mt-3 grid grid-cols-[1.2fr_1fr] gap-2 border-t border-border/70 pt-3 sm:grid-cols-3">
+                <Field label="Valor do sinal">
+                  <Input inputMode="decimal" value={depositAmount} onChange={(e) => setDepositAmount(e.target.value)} placeholder="0,00" className="h-10" />
+                </Field>
+                <Field label="Forma">
+                  <Select value={depositMethod} onChange={(e) => setDepositMethod(e.target.value as DepositMethod)} className="h-10">
+                    {DEPOSIT_METHODS.map((m) => (
+                      <option key={m} value={m}>
+                        {PAYMENT_LABEL[m]}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="Pago em" className="col-span-2 sm:col-span-1">
+                  <Input type="date" value={depositPaidAt} max={today} onChange={(e) => setDepositPaidAt(e.target.value)} className="h-10" />
+                </Field>
+                {depositNum > 0 && (
+                  <p className="col-span-2 flex justify-between text-sm sm:col-span-3">
+                    <span className="text-muted-foreground">Restante a receber</span>
+                    <strong className="font-semibold tabular-nums">{brl(restDue)}</strong>
+                  </p>
+                )}
+                {deposit?.invoice_status && (
+                  <p className="col-span-2 text-xs text-muted-foreground sm:col-span-3">
+                    Nota do sinal {deposit.invoice_status === "emitida" ? `emitida${deposit.invoice_number ? ` (nº ${deposit.invoice_number})` : ""}` : "já pedida"}.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {!usingPackage && !giftCoversAll && (
           <>
-            <Field label={usingGift ? `Forma de pagamento (restante: ${brl(dueNow)})` : "Forma de pagamento"}>
+            <Field label={usingGift || hasDeposit ? `Forma de pagamento (restante: ${brl(restDue)})` : "Forma de pagamento"}>
               <Select value={payment} onChange={(e) => setPayment(e.target.value as PaymentMethod | "")}>
                 <option value="">Ainda não definida</option>
                 {/* "Pacote" só aparece em atendimentos antigos que já usavam; os novos usam o controle de pacotes */}
@@ -852,8 +975,16 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
                 // Padrão: hoje se o atendimento ainda vai acontecer (pagou adiantado); senão, o dia do atendimento
                 if (v && !paidAt) setPaidAt(date > today ? today : date);
               }}
-              label="Pago"
-              description={paid ? "Entra no Financeiro na data do pagamento." : status === "concluido" ? "Fica em “A receber” até marcar como pago." : undefined}
+              label={hasDeposit ? "Restante pago" : "Pago"}
+              description={
+                paid
+                  ? "Entra no Financeiro na data do pagamento."
+                  : hasDeposit
+                    ? "Marque no dia, quando a cliente pagar o resto."
+                    : status === "concluido"
+                      ? "Fica em “A receber” até marcar como pago."
+                      : undefined
+              }
             />
             {paid && (
               <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/70 pt-3">
@@ -1015,7 +1146,7 @@ function GiftBlock({ gift, options, picking, onPick, onCancelPick, onChoose, onR
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-medium">{g.recipient_name ?? "Sem nome"} · {g.description}</span>
                   <span className="block text-xs text-muted-foreground">
-                    presente de {g.buyer_name.split(" ")[0]} · vale até {day(g.expires_at)}
+                    {g.kind === "credito" ? "crédito pago" : `presente de ${g.buyer_name.split(" ")[0]}`} · vale até {day(g.expires_at)}
                   </span>
                 </span>
                 <span className="shrink-0 text-right">
@@ -1035,9 +1166,11 @@ function GiftBlock({ gift, options, picking, onPick, onCancelPick, onChoose, onR
       <div className="flex items-start gap-3">
         <Gift className="mt-0.5 h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium">Vale-presente <span className="font-mono text-xs text-muted-foreground">{gift.code}</span></p>
+          <p className="text-sm font-medium">
+            {gift.kind === "credito" ? "Crédito da cliente" : "Vale-presente"} <span className="font-mono text-xs text-muted-foreground">{gift.code}</span>
+          </p>
           <p className="truncate text-xs text-muted-foreground">
-            {gift.description} · presente de {gift.buyer_name.split(" ")[0]} · saldo {brl(room(gift))}
+            {gift.kind === "credito" ? `pago em ${day(gift.paid_at)}` : `${gift.description} · presente de ${gift.buyer_name.split(" ")[0]}`} · saldo {brl(room(gift))}
           </p>
         </div>
         <button type="button" onClick={onRemove} className="rounded-full p-1 text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="Não usar o vale">
@@ -1046,7 +1179,7 @@ function GiftBlock({ gift, options, picking, onPick, onCancelPick, onChoose, onR
       </div>
       <div className="mt-3 space-y-1.5 border-t border-primary/20 pt-3 text-sm">
         <div className="flex items-center justify-between gap-3">
-          <label htmlFor="gift-amount" className="whitespace-nowrap">Usar do vale (R$)</label>
+          <label htmlFor="gift-amount" className="whitespace-nowrap">{gift.kind === "credito" ? "Usar do crédito" : "Usar do vale"} (R$)</label>
           <Input id="gift-amount" inputMode="decimal" value={amount} onChange={(e) => onAmount(e.target.value)} className="h-9 w-28 text-right tabular-nums" />
         </div>
         <div className="flex justify-between text-muted-foreground">
@@ -1054,7 +1187,7 @@ function GiftBlock({ gift, options, picking, onPick, onCancelPick, onChoose, onR
           <span className="tabular-nums">{brl(price)}</span>
         </div>
         <div className="flex justify-between text-muted-foreground">
-          <span>Pago com o vale</span>
+          <span>{gift.kind === "credito" ? "Pago com o crédito" : "Pago com o vale"}</span>
           <span className="tabular-nums">− {brl(giftNum)}</span>
         </div>
         <div className="flex justify-between font-medium">
@@ -1064,7 +1197,9 @@ function GiftBlock({ gift, options, picking, onPick, onCancelPick, onChoose, onR
         <p className="text-xs text-muted-foreground">
           {dueNow > 0
             ? "A diferença entra no Financeiro quando marcar como pago, abaixo."
-            : "Já pago na venda do vale. Não gera nova entrada no Financeiro."}
+            : gift.kind === "credito"
+              ? "Já pago antes (com nota). Não gera nova entrada nem nota."
+              : "Já pago na venda do vale. Não gera nova entrada no Financeiro."}
         </p>
       </div>
     </div>

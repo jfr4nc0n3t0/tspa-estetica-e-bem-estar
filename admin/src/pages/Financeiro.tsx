@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
-import { addMonths, addYears, differenceInCalendarDays, endOfMonth, endOfYear, getYear, setMonth as withMonth, startOfMonth, startOfYear } from "date-fns";
-import { CalendarClock, ChevronLeft, ChevronRight, FileText, Gift, Plus, Receipt, Repeat } from "lucide-react";
+import { addDays, addMonths, addYears, differenceInCalendarDays, endOfMonth, endOfYear, getYear, setMonth as withMonth, startOfMonth, startOfYear } from "date-fns";
+import { CalendarClock, ChevronLeft, ChevronRight, FileText, Gift, Plus, Receipt, Repeat, Wallet } from "lucide-react";
 import { Popover } from "../components/Popover";
 import { GiftCardSheet } from "./GiftCardSheet";
 import { GiftCardsSheet, loadGiftSummary } from "./GiftCardsSheet";
@@ -14,11 +14,14 @@ import { brl, cap, fmt, toDateInput } from "../lib/format";
 import { useAppData } from "../lib/appData";
 import { useLoad } from "../lib/hooks";
 import { countInvoicesToRequest } from "./Notas";
+import { loadPaidUnscheduled } from "./Pagos";
+import { PrepaySheet } from "./PrepaySheet";
 import { run, supabase } from "../lib/supabase";
 import {
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
   amountDue,
+  depositOf,
   PAYMENT_LABEL,
   type Appointment,
   type PaymentMethod,
@@ -55,7 +58,10 @@ export default function Financeiro() {
     [],
   );
   const pending = useLoad(
-    () => run(supabase.from("appointments").select("*, clients(name, whatsapp)").eq("status", "concluido").eq("paid", false).order("starts_at")) as Promise<Appointment[]>,
+    async () =>
+      ((await run(
+        supabase.from("appointments").select("*, clients(name, whatsapp), appointment_deposits(amount)").eq("status", "concluido").eq("paid", false).order("starts_at"),
+      )) as Appointment[]).map((a) => ({ ...a, deposit: depositOf(a) })),
     [],
   );
 
@@ -65,7 +71,13 @@ export default function Financeiro() {
     [tx.data],
   );
   const gifts = useLoad(loadGiftSummary, []);
-  const invoices = useLoad(() => countInvoicesToRequest(settings.invoices_since), [settings.invoices_since]);
+  const paid = useLoad(loadPaidUnscheduled, []);
+  const paidList = paid.data ?? [];
+  const paidTotal = paidList.reduce((s, i) => s + i.value, 0);
+  const paidClients = new Set(paidList.map((i) => i.clientId)).size;
+  const paidExpiring = paidList.filter((i) => i.expiresAt && i.expiresAt <= toDateInput(addDays(new Date(), 30))).length;
+  const [prepaying, setPrepaying] = useState(false);
+  const invoices = useLoad(() => countInvoicesToRequest(settings.invoices_since, settings.deposit_invoice), [settings.invoices_since, settings.deposit_invoice]);
 
   const list = tx.data ?? [];
   const income = list.filter((t) => t.kind === "entrada");
@@ -99,6 +111,7 @@ export default function Financeiro() {
     recurring.reload();
     invoices.reload();
     gifts.reload();
+    paid.reload();
   };
 
   // Meses futuros: despesas fixas que ainda vão ser lançadas (só aviso, não entram nos totais)
@@ -147,6 +160,7 @@ export default function Financeiro() {
                 {[
                   { label: "Entrada ou despesa", hint: "Lançamento avulso", run: () => setEditing("new") },
                   { label: "Despesa fixa", hint: "Lançada sozinha todo mês", run: () => setEditing("new-recurring") },
+                  { label: "Receber sem agendar", hint: "A cliente pagou e marca depois", run: () => setPrepaying(true) },
                   { label: "Vale-presente", hint: "Vender e ligar a quem comprou", run: () => setSellingGift(true) },
                 ].map((o) => (
                   <button
@@ -302,6 +316,26 @@ export default function Financeiro() {
             </button>
           </Card>
 
+          {/* Pagos, sem agendar */}
+          <SectionTitle>Pagos, sem agendar</SectionTitle>
+          <Card>
+            <Link href="/financeiro/pagos" className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-muted/50">
+              <Wallet className="h-4 w-4 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium">
+                  {paidList.length > 0 ? `${paidClients} cliente${paidClients > 1 ? "s" : ""} para agendar` : "Ninguém esperando agendar"}
+                </span>
+                <span className="block text-sm text-muted-foreground">
+                  {paidList.length > 0
+                    ? `Sessões pagas e créditos sem horário${paidExpiring ? ` · ${paidExpiring} vence${paidExpiring > 1 ? "m" : ""} em 30 dias` : ""}`
+                    : "Receber de quem paga antes e marca depois"}
+                </span>
+              </span>
+              {paidList.length > 0 && <span className="font-semibold tabular-nums text-taupe">{brl(paidTotal)}</span>}
+              <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+            </Link>
+          </Card>
+
           {/* Notas fiscais (pedido ao contador) */}
           <SectionTitle>Notas fiscais</SectionTitle>
           <Card>
@@ -455,6 +489,7 @@ export default function Financeiro() {
       <PaySheet transaction={paying} today={today} onClose={() => setPaying(null)} onSaved={reloadAll} />
       <ReceiveSheet appointment={receiving} onClose={() => setReceiving(null)} onSaved={reloadAll} />
       <GiftCardSheet open={sellingGift} onClose={() => setSellingGift(false)} onSaved={reloadAll} gift={null} />
+      <PrepaySheet open={prepaying} onClose={() => setPrepaying(false)} onSaved={reloadAll} client={null} />
       <GiftCardsSheet open={giftsOpen} onClose={() => setGiftsOpen(false)} onChanged={reloadAll} />
       <RecurringSheet item={editingRecurring} onClose={() => setEditingRecurring(null)} onSaved={reloadAll} />
     </>

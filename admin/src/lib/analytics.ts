@@ -248,7 +248,7 @@ export async function loadAnalytics(p: Period, services: Service[]) {
       supabase.from("package_usage").select("id, client_id, service_name, paid_at, expires_at, available, state").limit(10000),
     ),
     run<GiftRow[]>(
-      supabase.from("gift_card_usage").select("id, code, buyer_id, recipient_name, description, amount, used, balance, paid_at, expires_at, state").limit(10000),
+      supabase.from("gift_card_usage").select("id, code, buyer_id, recipient_name, description, amount, used, balance, paid_at, expires_at, state").eq("kind", "presente").limit(10000),
     ),
   ]);
   const breakEven = p.kind === "mes" ? await loadBreakEven() : null;

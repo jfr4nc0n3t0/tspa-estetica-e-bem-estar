@@ -12,11 +12,12 @@ const LINK_DAYS = 30;
 
 export const INVOICE_FILE_COLS = "id, path, name, size, mime, created_at";
 
-/** Dono do arquivo: atendimento, venda de vale ou nota do mês */
+/** Dono do arquivo: atendimento, sinal, venda de vale ou pacote, ou nota do mês */
 export type InvoiceFileOwner =
-  | { table: "appointments"; id: string }
-  | { table: "gift_cards"; id: string }
+  | { table: "appointments" | "appointment_deposits" | "gift_cards" | "client_packages"; id: string }
   | { table: "invoice_months"; month: string };
+
+const FOLDER = { appointments: "atendimento", appointment_deposits: "sinal", gift_cards: "vale", client_packages: "pacote" } as const;
 
 function ownerQuery(owner: InvoiceFileOwner, fileId: string | null) {
   const q = supabase.from(owner.table).update({ invoice_file_id: fileId });
@@ -47,7 +48,7 @@ function extension(file: File) {
 export async function attachInvoiceFile(owner: InvoiceFileOwner, file: File, previous: InvoiceFile | null) {
   const problem = checkInvoiceFile(file);
   if (problem) throw new Error(problem);
-  const folder = owner.table === "invoice_months" ? `mes/${owner.month.slice(0, 7)}` : `${owner.table === "gift_cards" ? "vale" : "atendimento"}/${owner.id}`;
+  const folder = owner.table === "invoice_months" ? `mes/${owner.month.slice(0, 7)}` : `${FOLDER[owner.table]}/${owner.id}`;
   const path = `${folder}/${Date.now()}.${extension(file)}`;
   const { error } = await supabase.storage.from(BUCKET).upload(path, file, { contentType: file.type, upsert: false });
   if (error) throw error;
