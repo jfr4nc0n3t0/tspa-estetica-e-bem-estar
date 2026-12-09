@@ -11,7 +11,6 @@ import { Login, NewPassword, NoAccess, SetupNeeded } from "./pages/Auth";
 import Agenda from "./pages/Agenda";
 import Financeiro from "./pages/Financeiro";
 import Notas from "./pages/Notas";
-import Pagos from "./pages/Pagos";
 import Clientes from "./pages/Clientes";
 import Leads from "./pages/Leads";
 import Mais from "./pages/Mais";
@@ -65,7 +64,9 @@ function AuthGate() {
           <Route path="/agenda" component={Agenda} />
           <Route path="/financeiro" component={Financeiro} />
           <Route path="/financeiro/notas" component={Notas} />
-          <Route path="/financeiro/pagos" component={Pagos} />
+          <Route path="/financeiro/pagos">
+            <Redirect to="/clientes?filtro=pagou" />
+          </Route>
           <Route path="/clientes" component={Clientes} />
           <Route path="/leads" component={Leads} />
           <Route path="/mais" component={Mais} />

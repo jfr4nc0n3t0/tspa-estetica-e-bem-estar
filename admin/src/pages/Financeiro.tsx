@@ -316,25 +316,26 @@ export default function Financeiro() {
             </button>
           </Card>
 
-          {/* Pagos, sem agendar */}
-          <SectionTitle>Pagos, sem agendar</SectionTitle>
-          <Card>
-            <Link href="/financeiro/pagos" className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-muted/50">
-              <Wallet className="h-4 w-4 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1">
-                <span className="block font-medium">
-                  {paidList.length > 0 ? `${paidClients} cliente${paidClients > 1 ? "s" : ""} para agendar` : "Ninguém esperando agendar"}
-                </span>
-                <span className="block text-sm text-muted-foreground">
-                  {paidList.length > 0
-                    ? `Sessões pagas e créditos sem horário${paidExpiring ? ` · ${paidExpiring} vence${paidExpiring > 1 ? "m" : ""} em 30 dias` : ""}`
-                    : "Receber de quem paga antes e marca depois"}
-                </span>
-              </span>
-              {paidList.length > 0 && <span className="font-semibold tabular-nums text-taupe">{brl(paidTotal)}</span>}
-              <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
-            </Link>
-          </Card>
+          {/* Recebido e ainda não usado: a lista fica em Clientes → "Pagou, falta agendar" */}
+          {paidList.length > 0 && (
+            <>
+              <SectionTitle>Recebido, falta usar</SectionTitle>
+              <Card>
+                <Link href="/clientes?filtro=pagou" className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-muted/50">
+                  <Wallet className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-medium">
+                      {brl(paidTotal)} de {paidClients} cliente{paidClients > 1 ? "s" : ""}
+                    </span>
+                    <span className="block text-sm text-muted-foreground">
+                      Sessões pagas e créditos sem horário{paidExpiring ? ` · ${paidExpiring} vence${paidExpiring > 1 ? "m" : ""} em 30 dias` : ""} · ver em Clientes
+                    </span>
+                  </span>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                </Link>
+              </Card>
+            </>
+          )}
 
           {/* Notas fiscais (pedido ao contador) */}
           <SectionTitle>Notas fiscais</SectionTitle>

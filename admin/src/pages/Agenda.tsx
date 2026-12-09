@@ -12,7 +12,7 @@ import {
   startOfMonth,
   startOfWeek,
 } from "date-fns";
-import { AlertCircle, Banknote, CheckCheck, ChevronLeft, ChevronRight, CircleCheck, Clock, ClockAlert, Droplets, Plus, UserX } from "lucide-react";
+import { AlertCircle, Banknote, CheckCheck, ChevronLeft, ChevronRight, CircleCheck, Clock, ClockAlert, Droplets, Plus, UserX, Wallet } from "lucide-react";
 import { useLocation, useSearch } from "wouter";
 import { Button, Card, ErrorBox, PageHeader, SectionTitle, Segmented, Spinner, Stat, cx } from "../components/ui";
 import { useAppData } from "../lib/appData";
@@ -24,6 +24,7 @@ import { run, supabase } from "../lib/supabase";
 import { ACTIVE_STATUSES, STATUS_LABEL, depositOf, type Appointment, type Settings, type Status } from "../lib/types";
 import { AppointmentSheet, type AppointmentDefaults } from "./AppointmentSheet";
 import { PendingSheet } from "./PendingSheet";
+import { expiringSoon, loadPaidUnscheduled } from "./Pagos";
 
 const ROW = 52; // altura em px de cada bloco de 30 min
 const WEEK_ROW = 44; // na semana, blocos um pouco mais baixos
@@ -117,6 +118,11 @@ export default function Agenda() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search]);
 
+  // Pagou e não agendou, perto de vencer: aviso no topo
+  const paid = useLoad(loadPaidUnscheduled, []);
+  const expiring = expiringSoon(paid.data ?? []);
+  const expiringClients = new Set(expiring.map((i) => i.clientId)).size;
+
   const appts = data ?? [];
   const dayKey = toDateInput(day);
   const dayAppts = byDay(appts, day);
@@ -191,6 +197,31 @@ export default function Agenda() {
             className="h-9 shrink-0 rounded-full border border-ochre px-3.5 text-sm font-medium text-ochre hover:bg-ochre/10"
           >
             Resolver
+          </button>
+        </div>
+      )}
+
+      {expiring.length > 0 && (
+        <div className="mb-4 flex items-center gap-3 rounded-2xl border border-ochre/35 bg-ochre/10 px-4 py-3" role="status">
+          <Wallet className="h-5 w-5 shrink-0 text-ochre" aria-hidden="true" />
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-medium">
+              {expiringClients === 1 ? "1 cliente pagou, não agendou e vence logo" : `${expiringClients} clientes pagaram, não agendaram e vencem logo`}
+            </p>
+            <p className="truncate text-xs text-muted-foreground">
+              {expiring
+                .slice(0, 2)
+                .map((i) => `${i.name.split(" ")[0]}: ${i.title.split(" · ")[0]} até ${fmt(`${i.expiresAt}T00:00:00`, "dd/MM")}`)
+                .join(" · ")}
+              {expiring.length > 2 ? "…" : ""}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate("/clientes?filtro=pagou")}
+            className="h-9 shrink-0 rounded-full border border-ochre px-3.5 text-sm font-medium text-ochre hover:bg-ochre/10"
+          >
+            Ver
           </button>
         </div>
       )}

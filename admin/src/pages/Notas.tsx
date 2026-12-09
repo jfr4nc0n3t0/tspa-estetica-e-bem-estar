@@ -68,7 +68,7 @@ type GiftRow = GiftCard & { buyer: ClientInfo | null; invoice_files: InvoiceFile
 type PackageRow = ClientPackage & { clients: ClientInfo | null; invoice_files: InvoiceFile | null };
 type DepositRow = AppointmentDeposit & {
   invoice_files: InvoiceFile | null;
-  appointments: (Pick<Appointment, "id" | "client_id" | "service_name" | "starts_at" | "status" | "price" | "gift_amount" | "paid"> & { clients: ClientInfo | null }) | null;
+  appointments: (Pick<Appointment, "id" | "client_id" | "service_name" | "starts_at" | "status" | "price" | "gift_amount" | "paid" | "paid_at"> & { clients: ClientInfo | null }) | null;
 };
 
 /** Tabela de onde vem cada item de nota */
@@ -110,7 +110,7 @@ const FILE = `invoice_files(${INVOICE_FILE_COLS})`;
 const SELECT = `*, clients(${CLIENT_COLS}), gift_cards(code), ${FILE}, appointment_deposits(id, amount, paid_at, invoice_status, invoice_number)`;
 const GIFT_SELECT = `*, buyer:clients!gift_cards_buyer_id_fkey(${CLIENT_COLS}), ${FILE}`;
 const PACKAGE_SELECT = `*, clients(${CLIENT_COLS}), ${FILE}`;
-const DEPOSIT_SELECT = `*, ${FILE}, appointments(id, client_id, service_name, starts_at, status, price, gift_amount, paid, clients(${CLIENT_COLS}))`;
+const DEPOSIT_SELECT = `*, ${FILE}, appointments(id, client_id, service_name, starts_at, status, price, gift_amount, paid, paid_at, clients(${CLIENT_COLS}))`;
 
 const day = (d: string) => `${d.slice(0, 10)}T00:00:00`;
 
@@ -120,15 +120,29 @@ function invoiceQuery(since: string) {
 }
 
 /** O sinal tem nota própria? (uma nota por pagamento, ou já foi pedido/emitido) */
-const depositSeparate = (d: Pick<DepositInfo, "invoice_status"> | null | undefined, mode: Settings["deposit_invoice"]) =>
-  Boolean(d) && (mode === "separada" || Boolean(d!.invoice_status));
+/**
+ * O sinal tem nota própria? Sim se é uma nota por pagamento, se já foi pedido/emitido,
+ * ou (uma nota ao quitar) se o mês do sinal acabou sem a cliente quitar naquele mês:
+ * o sinal foi receita daquele mês e sai na nota dele.
+ */
+const depositSeparate = (
+  d: Pick<DepositInfo, "invoice_status" | "paid_at"> | null | undefined,
+  mode: Settings["deposit_invoice"],
+  restPaidAt: string | null,
+) => {
+  if (!d) return false;
+  if (mode === "separada" || d.invoice_status) return true;
+  const month = d.paid_at.slice(0, 7);
+  if (restPaidAt) return restPaidAt.slice(0, 7) !== month;
+  return month < toDateInput(new Date()).slice(0, 7);
+};
 
 /** Atendimento: a nota é do que a cliente pagou além do vale (e do sinal, quando ele tem nota própria) */
 function fromAppointment(a: InvoiceRow, mode: Settings["deposit_invoice"]): InvoiceItem {
   const price = Number(a.price);
   const giftAmount = a.gift_card_id ? Math.min(Number(a.gift_amount), price) : 0;
   const dep = Array.isArray(a.appointment_deposits) ? a.appointment_deposits[0] : a.appointment_deposits;
-  const deposit = dep && depositSeparate(dep, mode) ? Number(dep.amount) : 0;
+  const deposit = dep && depositSeparate(dep, mode, a.paid ? a.paid_at : null) ? Number(dep.amount) : 0;
   const diff = Math.max(0, price - giftAmount - deposit);
   const paidDay = a.paid_at ?? a.starts_at.slice(0, 10);
   return {
@@ -278,7 +292,7 @@ async function loadInvoiceItems(since: string, mode: Settings["deposit_invoice"]
     .filter((i) => i.invoice_status || i.amount > 0);
   const deps = deposits
     // Uma nota só ao quitar: o sinal entra no total do atendimento (a não ser que o atendimento tenha sido cancelado)
-    .filter((d) => depositSeparate(d, mode) || d.appointments?.status === "cancelado")
+    .filter((d) => depositSeparate(d, mode, d.appointments?.paid ? d.appointments.paid_at : null) || d.appointments?.status === "cancelado")
     .map(fromDeposit);
   return [...appts, ...deps, ...gifts.map(fromGift), ...packages.map(fromPackage)].sort((x, y) => x.date.localeCompare(y.date));
 }

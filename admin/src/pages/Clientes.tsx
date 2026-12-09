@@ -21,6 +21,7 @@ import { GiftCardSheet } from "./GiftCardSheet";
 import { giftUnscheduled, giftUserId } from "../lib/giftCards";
 import { PackageSheet } from "./PackageSheet";
 import { PrepaySheet } from "./PrepaySheet";
+import { PaidList, loadPaidUnscheduled } from "./Pagos";
 
 /** Regras dos filtros (as mesmas da view client_overview no banco) */
 const LOYAL_VISITS = 3;
@@ -28,7 +29,7 @@ const LAPSED_DAYS = 60;
 const NEW_DAYS = 30;
 const DEFAULT_PAGE_SIZE = 20;
 
-type Filter = "todas" | "recorrentes" | "sumidas" | "novas" | "nunca" | "repetidas";
+type Filter = "todas" | "recorrentes" | "sumidas" | "novas" | "nunca" | "repetidas" | "pagou";
 type Sort = "nome" | "recentes" | "visitas" | "valor" | "sumidas";
 
 const SORT_LABEL: Record<Sort, string> = {
@@ -127,6 +128,10 @@ export default function Clientes() {
   useEffect(() => setPage(1), [debounced, filter, sort, pageSize]);
 
   const overview = useLoad(async () => (await run(supabase.from("client_overview").select("*").single())) as ClientOverview, []);
+  // Quem pagou e ainda não agendou (filtro "Pagou, falta agendar")
+  const paid = useLoad(loadPaidUnscheduled, []);
+  const paidClients = new Set((paid.data ?? []).map((i) => i.clientId)).size;
+  const [prepaying, setPrepaying] = useState(false);
 
   const birthdays = useLoad(
     async () => (await run(supabase.from("client_list").select("*").eq("birthday_month", new Date().getMonth() + 1).order("name_key"))) as ClientRow[],
@@ -171,6 +176,7 @@ export default function Clientes() {
     fetchPage();
     overview.reload();
     birthdays.reload();
+    paid.reload();
   }
 
   async function openById(id: string) {
@@ -186,7 +192,14 @@ export default function Clientes() {
   const urlSearch = useSearch();
   const [, goTo] = useLocation();
   useEffect(() => {
-    const id = new URLSearchParams(urlSearch).get("cliente");
+    const params = new URLSearchParams(urlSearch);
+    // Vindo do Financeiro (?filtro=pagou): mostra quem pagou e falta agendar
+    if (params.get("filtro") === "pagou") {
+      setFilter("pagou");
+      goTo("/clientes", { replace: true });
+      return;
+    }
+    const id = params.get("cliente");
     if (!id) return;
     openById(id);
     goTo("/clientes", { replace: true });
@@ -234,6 +247,7 @@ export default function Clientes() {
     { value: "sumidas", label: "Sumidas", count: ov?.lapsed },
     { value: "novas", label: "Novas", count: ov?.recent },
     { value: "nunca", label: "Nunca vieram", count: ov?.never },
+    { value: "pagou", label: "Pagou, falta agendar", count: paid.data ? paidClients : undefined },
     ...(ov?.duplicates || filter === "repetidas" ? [{ value: "repetidas" as const, label: "Repetidas", count: ov?.duplicates, tone: "danger" as const }] : []),
   ];
   const customized = filter !== "todas" || sort !== "nome";
@@ -316,7 +330,7 @@ export default function Clientes() {
             <div role="menu">
               <MenuSection title="Mostrar">
                 {filterOptions.map((f) => (
-                  <MenuOption key={f.value} selected={filter === f.value} tone={f.tone} hint={f.count} onSelect={() => { setFilter(f.value); close(); }}>
+                  <MenuOption key={f.value} selected={filter === f.value} tone={f.tone} hint={f.value === "pagou" && f.count ? <span className="font-semibold text-ochre">{f.count}</span> : f.count} onSelect={() => { setFilter(f.value); close(); }}>
                     {filter === f.value && <Check className="mr-1.5 inline h-3.5 w-3.5" />}
                     {f.label}
                   </MenuOption>
@@ -357,7 +371,19 @@ export default function Clientes() {
       )}
 
       <div className="mt-4">
-        {error ? (
+        {filter === "pagou" ? (
+          paid.error ? (
+            <ErrorBox message={paid.error} onRetry={paid.reload} />
+          ) : !paid.data ? (
+            <Spinner />
+          ) : (
+            <PaidList
+              items={paid.data.filter((i) => !debounced.trim() || normalize(i.name).includes(normalize(debounced.trim())) || (i.whatsapp ?? "").includes(debounced.replace(/\D/g, "") || "-"))}
+              onOpen={openById}
+              onReceive={() => setPrepaying(true)}
+            />
+          )
+        ) : error ? (
           <ErrorBox message={error} onRetry={reloadAll} />
         ) : loading && !rows ? (
           <Spinner />
@@ -393,6 +419,7 @@ export default function Clientes() {
         )}
       </div>
 
+      <PrepaySheet open={prepaying} onClose={() => setPrepaying(false)} onSaved={reloadAll} client={null} />
       <ClientSheet
         client={selected === "new" ? null : selected}
         open={selected !== null}
