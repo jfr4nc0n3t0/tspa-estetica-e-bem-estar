@@ -188,14 +188,8 @@ html {
 }
 
 /* Nada passa da largura da tela: no celular, ao diminuir o zoom, não sobra faixa em branco do lado
-   (os cartões que passam para o lado rolam dentro do próprio trilho) */
-html,
-body {
-  overflow-x: hidden;
-  overflow-x: clip;
-}
-
-/* O iPhone (Safari) ignora o corte em html/body: corta também na caixa que envolve o site */
+   (os cartões que passam para o lado rolam dentro do próprio trilho). O corte fica na caixa que
+   envolve o site, não em html/body: no iPhone, cortar html/body atrapalha mover a tela com zoom. */
 .page-clip {
   overflow-x: hidden;
   overflow-x: clip;
