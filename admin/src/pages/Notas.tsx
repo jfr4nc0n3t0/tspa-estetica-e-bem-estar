@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { addMonths, endOfMonth, endOfYear, startOfMonth, startOfYear, subMonths } from "date-fns";
 import { Link } from "wouter";
-import { CalendarDays, Check, ChevronLeft, Download, ExternalLink, MessageCircle, Paperclip, Search, Send, Settings2, SlidersHorizontal } from "lucide-react";
+import { CalendarDays, Check, ChevronLeft, Copy, Download, ExternalLink, Loader2, MessageCircle, Paperclip, Search, Send, Settings2, SlidersHorizontal } from "lucide-react";
 import { useConfirm } from "../components/Confirm";
 import { DataList, type DataColumn } from "../components/DataList";
 import { InvoiceFileField } from "../components/InvoiceFileField";
@@ -618,6 +618,13 @@ export default function Notas() {
     );
 
 
+  // Já pediu ao contador por outro caminho (outro dia, e-mail, grupo): só passa para "Pedidas"
+  const markButton = (
+    <Button variant="outline" className="whitespace-nowrap px-4" onClick={markRequested} disabled={chosen.length === 0 || busy}>
+      <Check className="h-4 w-4" /> Já pedi · marcar como pedidas
+    </Button>
+  );
+
   const pagination = listRows.length > pageSize || pageSize !== 20 ? (
     <Pagination
       page={current}
@@ -766,7 +773,23 @@ export default function Notas() {
                   <p className="text-sm text-muted-foreground">
                     {chosen.length} de {toRequest.length} marcada{toRequest.length > 1 ? "s" : ""} · {brl(chosen.reduce((t, a) => t + a.amount, 0))}
                   </p>
-                  <div className="shrink-0">{sendButton}</div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {markButton}
+                    <div>{sendButton}</div>
+                  </div>
+                </div>
+              )}
+              {showSend && (
+                <div className="flex items-center justify-between gap-3 rounded-2xl bg-muted/60 px-3.5 py-2.5 md:hidden">
+                  <p className="text-sm text-muted-foreground">Já pediu por outro caminho?</p>
+                  <button
+                    type="button"
+                    onClick={markRequested}
+                    disabled={chosen.length === 0 || busy}
+                    className="shrink-0 text-sm font-medium text-primary underline-offset-2 hover:underline disabled:opacity-50"
+                  >
+                    {chosen.length ? `Marcar ${chosen.length} como pedida${chosen.length > 1 ? "s" : ""}` : "Marcar como pedidas"}
+                  </button>
                 </div>
               )}
 
@@ -927,6 +950,46 @@ export default function Notas() {
         onClose={() => setIssuing(null)}
         onSaved={data.reload}
       />
+    </div>
+  );
+}
+
+/** Link da nota no site (tspa.com.br/nota/CODIGO): fica à mão para copiar ou abrir depois */
+function SiteLinkBox({ link, failed, onRetry, hint }: { link: string | null; failed: boolean; onRetry: () => void; hint: string }) {
+  const toast = useToast();
+  const action = "inline-flex items-center gap-1.5 text-sm font-medium text-primary underline-offset-2 hover:underline";
+  return (
+    <div className="-mt-1 rounded-2xl border border-border/80 bg-card px-3.5 py-3">
+      <p className="text-sm font-medium text-foreground/80">Link da nota no site</p>
+      {link ? (
+        <>
+          <p className="mt-0.5 select-all truncate text-sm tabular-nums">{link.replace(/^https?:\/\//, "")}</p>
+          <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1">
+            <button
+              type="button"
+              className={action}
+              onClick={() => navigator.clipboard.writeText(link).then(() => toast("Link copiado."), () => toast(link))}
+            >
+              <Copy className="h-4 w-4" /> Copiar
+            </button>
+            <a href={link} target="_blank" rel="noopener noreferrer" className={action}>
+              <ExternalLink className="h-4 w-4" /> Abrir
+            </a>
+          </div>
+          <p className="mt-1.5 text-xs text-muted-foreground">{hint}</p>
+        </>
+      ) : failed ? (
+        <p className="mt-0.5 text-sm text-danger">
+          Não consegui criar o link.{" "}
+          <button type="button" className="font-medium underline-offset-2 hover:underline" onClick={onRetry}>
+            Tentar de novo
+          </button>
+        </p>
+      ) : (
+        <p className="mt-0.5 flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> Preparando o link…
+        </p>
+      )}
     </div>
   );
 }
@@ -1463,6 +1526,7 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceItem | null;
   // O que foi lido do PDF anexado agora (null: não deu para ler)
   const [read, setRead] = useState<{ info: NfseInfo | null } | null>(null);
   const [linkError, setLinkError] = useState(false);
+  const [linkTry, setLinkTry] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -1479,7 +1543,7 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceItem | null;
   useEffect(() => {
     setShareLink(null);
     setLinkError(false);
-    if (!file || !whatsapp) return;
+    if (!file) return;
     let alive = true;
     invoiceShareLink(file)
       .then((link) => alive && setShareLink(link))
@@ -1487,7 +1551,7 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceItem | null;
     return () => {
       alive = false;
     };
-  }, [file, whatsapp]);
+  }, [file, linkTry]);
 
   const owner: InvoiceFileOwner | null = row ? { table: row.table, id: row.id } : null;
   const cleanUrl = url.trim();
@@ -1607,12 +1671,17 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceItem | null;
               itemLabel={ITEM_LABEL[row.kind]}
             />
           )}
-          {file && whatsapp && (
-            <p className="-mt-2 text-xs text-muted-foreground">
-              {linkError
-                ? "Não consegui preparar o link para a cliente. Feche e abra de novo, ou mande o arquivo pelo WhatsApp (Baixar)."
-                : "“Salvar e enviar” manda um link que abre só esta nota e vale 30 dias. Para mandar o próprio arquivo, use “Baixar” e anexe no WhatsApp."}
-            </p>
+          {file && (
+            <SiteLinkBox
+              link={shareLink}
+              failed={linkError}
+              onRetry={() => setLinkTry((n) => n + 1)}
+              hint={
+                whatsapp
+                  ? "É o link que “Salvar e enviar” manda para a cliente: abre só esta nota. Vale 30 dias; abrindo a nota aqui depois disso, sai um novo."
+                  : "Abre só esta nota. Vale 30 dias; abrindo a nota aqui depois disso, sai um novo."
+              }
+            />
           )}
           <Field
             label="Link do PDF (opcional)"
