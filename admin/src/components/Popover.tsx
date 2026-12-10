@@ -16,11 +16,16 @@ export function Popover({
   children,
   align = "end",
   className,
+  matchWidth = false,
+  onOpenChange,
 }: {
   trigger: (props: { open: boolean; toggle: () => void }) => ReactNode;
   children: (close: () => void) => ReactNode;
   align?: "start" | "end";
   className?: string;
+  /** Menu pelo menos da largura do botão (lista de um campo) */
+  matchWidth?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
@@ -42,13 +47,21 @@ export function Popover({
     const top = fitsBelow || !fitsAbove ? Math.min(a.bottom + GAP, Math.max(EDGE, bottomLimit - p.height)) : a.top - GAP - p.height;
     let left = align === "end" ? a.right - p.width : a.left;
     left = Math.min(Math.max(EDGE, left), vw - p.width - EDGE);
-    setStyle({ top, left });
+    setStyle({ top, left, ...(matchWidth ? { minWidth: a.width } : {}) });
     return true;
-  }, [align]);
+  }, [align, matchWidth]);
 
   useLayoutEffect(() => {
-    if (open) place();
-  }, [open, place]);
+    if (!open) return;
+    // Com largura mínima, mede de novo depois de aplicar (o menu pode ter crescido)
+    place();
+    if (matchWidth) place();
+  }, [open, place, matchWidth]);
+
+  useEffect(() => {
+    onOpenChange?.(open);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   useEffect(() => {
     if (!open) {
@@ -58,7 +71,12 @@ export function Popover({
     const inside = (t: EventTarget | null) =>
       Boolean(t && (anchor.current?.contains(t as Node) || panel.current?.contains(t as Node)));
     const onDown = (e: MouseEvent | TouchEvent) => !inside(e.target) && setOpen(false);
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    // Esc fecha só o menu (não a ficha ou o agendamento por baixo)
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      setOpen(false);
+    };
     // Rolou a página ou o quadro: o menu acompanha o botão; fecha só se o botão sair da tela
     let frame = 0;
     const onScroll = (e: Event) => {
@@ -68,13 +86,13 @@ export function Popover({
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("touchstart", onDown);
-    document.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", onScroll);
     return () => {
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("touchstart", onDown);
-      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", onScroll);
       cancelAnimationFrame(frame);

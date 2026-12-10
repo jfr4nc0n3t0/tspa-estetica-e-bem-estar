@@ -226,7 +226,7 @@ function fromGift(g: GiftRow): InvoiceItem {
     id: g.id,
     clientId: g.buyer_id,
     clients: g.buyer,
-    title: credit ? "Crédito para usar em atendimentos" : `Vale-presente · ${desc}`,
+    title: credit ? (g.service_ids?.length ? `Serviços pagos antes · ${desc}` : "Crédito para usar em atendimentos") : `Vale-presente · ${desc}`,
     date: day(g.paid_at),
     serviceDate: null,
     amount: Number(g.amount),

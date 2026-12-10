@@ -1,4 +1,5 @@
 import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { Select } from "./Select";
 import { cx } from "./ui";
 
 type PaginationProps = {
@@ -82,17 +83,23 @@ export function Pagination({ page, pageSize, total, onPageChange, onPageSizeChan
           {next}
         </div>
         {onPageSizeChange ? (
-          <label className="relative flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5">
             Por página
-            <select
+            <Select
               value={pageSize}
               onChange={(e) => onPageSizeChange(Number(e.target.value))}
-              className="h-8 cursor-pointer appearance-none rounded-full bg-transparent pl-2 pr-6 font-medium text-foreground hover:bg-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              aria-label="Itens por página"
+              className="inline-flex h-8 items-center gap-1 rounded-full pl-2 pr-1.5 font-medium text-foreground hover:bg-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              trigger={
+                <>
+                  {pageSize}
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                </>
+              }
             >
               {pageSizes.map((s) => <option key={s} value={s}>{s}</option>)}
-            </select>
-            <ChevronDown className="pointer-events-none absolute right-1.5 h-3.5 w-3.5" />
-          </label>
+            </Select>
+          </div>
         ) : (
           <span />
         )}

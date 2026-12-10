@@ -1005,7 +1005,7 @@ function ClientSheet({
                     className="flex w-full items-center justify-between gap-3 rounded-2xl border border-border/80 px-4 py-3 text-left text-sm hover:bg-muted/50"
                   >
                     <span className="min-w-0">
-                      <span className="block font-medium">Crédito de {brl(g.amount)}</span>
+                      <span className="block font-medium">{g.service_ids?.length ? g.description : `Crédito de ${brl(g.amount)}`}</span>
                       <span className="block text-xs text-muted-foreground">
                         pago {fmt(`${g.paid_at}T00:00:00`, "dd/MM/yy")} · {g.state === "ativo" ? `vale até ${fmt(`${g.expires_at}T00:00:00`, "dd/MM/yy")}` : GIFT_STATE_LABEL[g.state].toLowerCase()}
                       </span>

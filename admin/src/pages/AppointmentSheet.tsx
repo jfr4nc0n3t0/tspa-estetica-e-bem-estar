@@ -669,7 +669,12 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
         {giftAuto && usingGift && selectedClient && (
           <p className="-mt-1 flex gap-2 rounded-xl bg-ochre/15 px-3.5 py-2.5 text-sm text-ochre">
             <Gift className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            {usingGift.kind === "credito" ? (
+            {usingGift.kind === "credito" && giftServiceIds(usingGift, services).length > 0 ? (
+              <span>
+                {selectedClient.name.split(" ")[0]} pagou antes: <b className="font-medium">{formatServiceCounts(giftRemainingIds(usingGift) ?? giftServiceIds(usingGift, services), services)}</b>.
+                Já colocamos os serviços e o pagamento. Se for marcar só uma parte, tire o que não for agora.
+              </span>
+            ) : usingGift.kind === "credito" ? (
               <span>
                 {selectedClient.name.split(" ")[0]} tem {brl(giftRoom(usingGift))} de crédito, pago em {fmt(`${usingGift.paid_at}T00:00:00`, "dd/MM")}. Já entra como pagamento
                 (sem nota nova). Se não for usar agora, toque no X.
@@ -716,25 +721,27 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
             <p className="mb-2 rounded-xl border border-input bg-card px-3.5 py-2.5 font-medium">{appointment?.service_name}</p>
           )}
           {selectedServices.length || keepsOldServices ? (
-            // Já tem serviço: vira um link discreto; o seletor invisível por cima abre a lista nativa
-            <label className="relative inline-flex cursor-pointer items-center gap-1 rounded-full px-1 py-1 text-sm text-muted-foreground hover:text-primary">
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              Adicionar serviço
-              <select
-                value=""
-                onChange={(e) => e.target.value && applyServices([...(keepsOldServices ? [] : serviceIds), e.target.value])}
-                aria-label="Adicionar serviço"
-                className="absolute inset-0 cursor-pointer opacity-0"
-              >
-                <option value="">Adicionar serviço</option>
-                {serviceOptions.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} · {s.duration_min} min · {brl(s.addon_price != null ? s.addon_price : s.price)}
-                    {s.addon_price != null && " (junto com outro)"}
-                  </option>
-                ))}
-              </select>
-            </label>
+            // Já tem serviço: vira um link discreto que abre a lista
+            <Select
+              value=""
+              onChange={(e) => e.target.value && applyServices([...(keepsOldServices ? [] : serviceIds), e.target.value])}
+              aria-label="Adicionar serviço"
+              className="inline-flex items-center gap-1 rounded-full px-1 py-1 text-sm text-muted-foreground hover:text-primary"
+              trigger={
+                <>
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  Adicionar serviço
+                </>
+              }
+            >
+              <option value="">Adicionar serviço</option>
+              {serviceOptions.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} · {s.duration_min} min · {brl(s.addon_price != null ? s.addon_price : s.price)}
+                  {s.addon_price != null && " (junto com outro)"}
+                </option>
+              ))}
+            </Select>
           ) : (
             <Select value="" onChange={(e) => e.target.value && applyServices([e.target.value])} aria-label="Adicionar serviço">
               <option value="">Escolha o serviço…</option>

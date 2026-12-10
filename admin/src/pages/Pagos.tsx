@@ -4,7 +4,8 @@ import { Plus } from "lucide-react";
 import { Button, cx } from "../components/ui";
 import { brl, fmt, toDateInput } from "../lib/format";
 import { run, supabase } from "../lib/supabase";
-import type { GiftCardUsage, PackageUsage } from "../lib/types";
+import type { GiftCardUsage, PackageUsage, Service } from "../lib/types";
+import { formatServiceCounts, giftRemainingIds } from "../lib/giftCards";
 import { clientMessage, creditMessage, packageExpiringMessage, waLink } from "../lib/whatsapp";
 
 type Contact = { name: string; whatsapp: string | null };
@@ -28,11 +29,12 @@ export type PaidItem = {
 export const EXPIRING_DAYS = 30;
 
 export async function loadPaidUnscheduled(): Promise<PaidItem[]> {
-  const [packages, credits] = await Promise.all([
+  const [packages, credits, services] = await Promise.all([
     run<PackageRow[]>(supabase.from("package_usage").select("*, clients(name, whatsapp)").eq("state", "ativo").gt("available", 0)),
     run<CreditRow[]>(
       supabase.from("gift_card_usage").select("*, clients:clients!gift_cards_buyer_id_fkey(name, whatsapp)").eq("kind", "credito").eq("state", "ativo").gt("balance", 0),
     ),
+    run<Service[]>(supabase.from("services").select("*")),
   ]);
   const items: PaidItem[] = [
     ...packages.map((p) => {
@@ -51,15 +53,23 @@ export async function loadPaidUnscheduled(): Promise<PaidItem[]> {
         message: p.expires_at ? packageExpiringMessage(name, p.service_name, p.available, p.expires_at) : clientMessage(name),
       };
     }),
-    ...credits.map((g) => {
+    ...credits
+      // Crédito com serviços: some quando todos já foram agendados
+      .filter((g) => (giftRemainingIds(g)?.length ?? 1) > 0)
+      .map((g) => {
       const name = g.clients?.name ?? g.buyer_name;
+      const left = giftRemainingIds(g);
       return {
         key: `c:${g.id}`,
         clientId: g.buyer_id,
         name,
         whatsapp: g.clients?.whatsapp ?? null,
         value: Number(g.balance),
-        title: Number(g.used) + Number(g.reserved) > 0 ? `crédito · ${brl(Number(g.used) + Number(g.reserved))} já usado` : "crédito",
+        title: left
+          ? formatServiceCounts(left, services)
+          : Number(g.used) + Number(g.reserved) > 0
+            ? `crédito · ${brl(Number(g.used) + Number(g.reserved))} já usado`
+            : "crédito",
         paidAt: g.paid_at,
         expiresAt: g.expires_at,
         giftId: g.id,
