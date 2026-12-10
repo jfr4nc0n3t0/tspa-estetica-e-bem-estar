@@ -1,5 +1,6 @@
 import { brl, packages } from "@/data/services";
 import { agendarUrl } from "@/lib/contact";
+import MobileRail from "./MobileRail";
 import Reveal from "./Reveal";
 import SectionTitle from "./SectionTitle";
 
@@ -16,11 +17,18 @@ export default function PackagesSection() {
           />
         </Reveal>
 
-        <div className="mx-auto mt-14 grid max-w-6xl gap-5 md:grid-cols-3">
-          {packages.map((pkg, index) => {
+        {/* No celular: cartões passando para o lado, o de destaque primeiro */}
+        <MobileRail
+          from="md"
+          className="mx-auto mt-14 max-w-6xl"
+          grid="md:grid-cols-3 md:gap-5"
+          items={packages.map((pkg, index) => {
             const featured = pkg.id === "essencia-tspa";
-            return (
-              <Reveal key={pkg.id} delay={index * 90}>
+            return {
+              key: pkg.id,
+              first: featured,
+              node: (
+              <Reveal delay={index * 90} className="h-full">
                 <article
                   className={`flex h-full flex-col rounded-[1.25rem] border p-7 transition hover:-translate-y-1 ${
                     featured ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card hover:border-primary/40"
@@ -67,9 +75,10 @@ export default function PackagesSection() {
                   </a>
                 </article>
               </Reveal>
-            );
+              ),
+            };
           })}
-        </div>
+        />
         <p className="mx-auto mt-8 max-w-2xl text-center text-sm leading-relaxed text-muted-foreground">
           Os pacotes são pessoais. Cancelando com pelo menos 24 horas de antecedência, a sessão volta para o seu pacote; falta sem aviso conta como sessão usada.
         </p>

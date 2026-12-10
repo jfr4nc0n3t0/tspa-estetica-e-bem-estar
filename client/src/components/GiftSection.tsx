@@ -2,6 +2,7 @@ import { ArrowUpRight } from "lucide-react";
 import { brl, giftCards } from "@/data/services";
 import { whatsappUrl } from "@/lib/contact";
 import { siteMessage } from "@/lib/messages";
+import MobileRail from "./MobileRail";
 import Reveal from "./Reveal";
 import SectionTitle from "./SectionTitle";
 
@@ -33,11 +34,18 @@ export default function GiftSection() {
           </a>
         </Reveal>
         <p className="mt-14 text-center text-[0.7rem] font-medium uppercase tracking-[0.22em] text-taupe">Sugestões para presentear</p>
-        <div className="mx-auto mt-5 grid max-w-5xl gap-5 md:grid-cols-3">
-          {giftCards.map((gift, index) => {
+        {/* No celular: cartões passando para o lado, o de destaque primeiro */}
+        <MobileRail
+          from="md"
+          className="mx-auto mt-5 max-w-5xl"
+          grid="md:grid-cols-3 md:gap-5"
+          items={giftCards.map((gift, index) => {
             const featured = index === giftCards.length - 1;
-            return (
-              <Reveal key={gift.id} delay={index * 90}>
+            return {
+              key: gift.id,
+              first: featured,
+              node: (
+              <Reveal delay={index * 90} className="h-full">
                 <a
                   href={whatsappUrl(giftMessage(gift.price, gift.item))}
                   target="_blank"
@@ -60,9 +68,10 @@ export default function GiftSection() {
                   </span>
                 </a>
               </Reveal>
-            );
+              ),
+            };
           })}
-        </div>
+        />
         <p className="mx-auto mt-8 max-w-xl text-center text-sm leading-relaxed text-muted-foreground">
           Pode ser usado por outra pessoa e vale por 30 dias a partir da data do presente (por exemplo, o dia do aniversário ou o Natal).
         </p>

@@ -1,4 +1,3 @@
-import { useEffect, useRef, useState } from "react";
 import { ArrowRight, ArrowUpRight, Clock } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -11,6 +10,7 @@ import {
   type Session,
 } from "@/data/services";
 import { agendarUrl } from "@/lib/contact";
+import MobileRail from "./MobileRail";
 import PhotoCarousel from "./PhotoCarousel";
 import Reveal from "./Reveal";
 import SectionTitle from "./SectionTitle";
@@ -97,58 +97,17 @@ function SessionCard({ session }: { session: Session }) {
   );
 }
 
-/**
- * Serviços de uma aba. No celular: cartões lado a lado, passando com o dedo, e pontinhos
- * mostrando em qual está. A partir do tablet: grade em colunas.
- */
+/** Serviços de uma aba: cartões passando para o lado no celular, colunas a partir do tablet */
 function SessionRail({ sessions }: { sessions: Session[] }) {
-  const rail = useRef<HTMLDivElement>(null);
-  const [active, setActive] = useState(0);
-  const many = sessions.length > 1;
-
-  useEffect(() => {
-    const el = rail.current;
-    if (!el || !many) return;
-    const onScroll = () => {
-      const cards = Array.from(el.children) as HTMLElement[];
-      const step = cards[1].offsetLeft - cards[0].offsetLeft || 1;
-      const atEnd = el.scrollLeft + el.clientWidth >= el.scrollWidth - 4;
-      setActive(atEnd ? cards.length - 1 : Math.round(el.scrollLeft / step));
-    };
-    el.addEventListener("scroll", onScroll, { passive: true });
-    return () => el.removeEventListener("scroll", onScroll);
-  }, [many]);
-
-  const grid =
-    sessions.length === 1
-      ? "sm:mx-auto sm:max-w-sm"
-      : sessions.length === 2
-        ? "sm:mx-auto sm:max-w-4xl sm:grid-cols-2"
-        : "sm:grid-cols-2 lg:grid-cols-3";
-
+  // Poucos serviços: grade mais estreita e centrada no computador
+  const width = sessions.length === 1 ? "sm:mx-auto sm:max-w-sm" : sessions.length === 2 ? "sm:mx-auto sm:max-w-4xl" : "";
+  const grid = sessions.length === 1 ? "" : sessions.length === 2 ? "sm:grid-cols-2 sm:gap-x-8 sm:gap-y-14" : "sm:grid-cols-2 sm:gap-x-8 sm:gap-y-14 lg:grid-cols-3";
   return (
-    <div className="mt-10 sm:mt-12">
-      <div
-        ref={rail}
-        className={`no-scrollbar -mx-5 flex snap-x snap-mandatory gap-3 overflow-x-auto scroll-px-5 px-5 pb-2 sm:mx-0 sm:grid sm:gap-x-8 sm:gap-y-14 sm:overflow-visible sm:px-0 sm:pb-0 ${grid}`}
-      >
-        {sessions.map((session) => (
-          <div key={session.id} className={`shrink-0 snap-start sm:shrink ${many ? "basis-[82%]" : "basis-full"}`}>
-            <SessionCard session={session} />
-          </div>
-        ))}
-      </div>
-      {many && (
-        <div className="mt-4 flex justify-center gap-1.5 sm:hidden" aria-hidden="true">
-          {sessions.map((session, index) => (
-            <i
-              key={session.id}
-              className={`h-1.5 rounded-full transition-all ${index === active ? "w-5 bg-primary" : "w-1.5 bg-sand"}`}
-            />
-          ))}
-        </div>
-      )}
-    </div>
+    <MobileRail
+      className={`mt-10 sm:mt-12 ${width}`}
+      grid={grid}
+      items={sessions.map((session) => ({ key: session.id, node: <SessionCard session={session} /> }))}
+    />
   );
 }
 
