@@ -32,7 +32,7 @@ export default function Home() {
   }, []);
 
   return (
-    <div className="min-h-screen">
+    <div className="page-clip min-h-screen">
       <Header />
       <main>
         <HeroSection />

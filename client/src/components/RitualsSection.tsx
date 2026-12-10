@@ -53,8 +53,9 @@ export default function RitualsSection() {
           </article>
         </Reveal>
 
+        {/* O carrossel aparece inteiro (no Safari, cartões fora da tela não "aparecem" sozinhos) */}
+        <Reveal className="mt-12 sm:mt-8">
         <MobileRail
-          className="mt-12 sm:mt-8"
           grid="sm:grid-cols-2 sm:gap-8 lg:grid-cols-4"
           dark
           items={[
@@ -64,16 +65,13 @@ export default function RitualsSection() {
               className: "sm:hidden",
               node: <ExperienceCard experience={signature} highlight />,
             },
-            ...others.map((experience, index) => ({
+            ...others.map((experience) => ({
               key: experience.id,
-              node: (
-                <Reveal delay={index * 100} className="h-full">
-                  <ExperienceCard experience={experience} />
-                </Reveal>
-              ),
+              node: <ExperienceCard experience={experience} />,
             })),
           ]}
         />
+        </Reveal>
       </div>
     </section>
   );

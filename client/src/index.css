@@ -195,6 +195,12 @@ body {
   overflow-x: clip;
 }
 
+/* O iPhone (Safari) ignora o corte em html/body: corta também na caixa que envolve o site */
+.page-clip {
+  overflow-x: hidden;
+  overflow-x: clip;
+}
+
 h1, h2, h3, h4, .font-serif {
   letter-spacing: -0.01em;
 }

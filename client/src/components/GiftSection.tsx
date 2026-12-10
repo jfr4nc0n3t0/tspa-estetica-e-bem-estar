@@ -35,9 +35,9 @@ export default function GiftSection() {
         </Reveal>
         <p className="mt-14 text-center text-[0.7rem] font-medium uppercase tracking-[0.22em] text-taupe">Sugestões para presentear</p>
         {/* No celular: cartões passando para o lado, o de destaque primeiro */}
+        <Reveal className="mx-auto mt-5 max-w-5xl">
         <MobileRail
           from="md"
-          className="mx-auto mt-5 max-w-5xl"
           grid="md:grid-cols-3 md:gap-5"
           items={giftCards.map((gift, index) => {
             const featured = index === giftCards.length - 1;
@@ -45,7 +45,6 @@ export default function GiftSection() {
               key: gift.id,
               first: featured,
               node: (
-              <Reveal delay={index * 90} className="h-full">
                 <a
                   href={whatsappUrl(giftMessage(gift.price, gift.item))}
                   target="_blank"
@@ -67,11 +66,11 @@ export default function GiftSection() {
                     <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
                   </span>
                 </a>
-              </Reveal>
               ),
             };
           })}
         />
+        </Reveal>
         <p className="mx-auto mt-8 max-w-xl text-center text-sm leading-relaxed text-muted-foreground">
           Pode ser usado por outra pessoa e vale por 30 dias a partir da data do presente (por exemplo, o dia do aniversário ou o Natal).
         </p>

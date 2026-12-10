@@ -63,7 +63,7 @@ export default function MobileRail({
     <div className={className}>
       <div
         ref={rail}
-        className={`no-scrollbar -mx-5 flex snap-x snap-mandatory gap-3 overflow-x-auto scroll-px-5 px-5 pb-2 ${RAIL[from]} ${grid}`}
+        className={`no-scrollbar -mx-5 flex snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain scroll-px-5 px-5 pb-2 ${RAIL[from]} ${grid}`}
       >
         {items.map((item) => (
           <div

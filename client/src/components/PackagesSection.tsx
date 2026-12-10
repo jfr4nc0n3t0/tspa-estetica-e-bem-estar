@@ -18,17 +18,16 @@ export default function PackagesSection() {
         </Reveal>
 
         {/* No celular: cartões passando para o lado, o de destaque primeiro */}
+        <Reveal className="mx-auto mt-14 max-w-6xl">
         <MobileRail
           from="md"
-          className="mx-auto mt-14 max-w-6xl"
           grid="md:grid-cols-3 md:gap-5"
-          items={packages.map((pkg, index) => {
+          items={packages.map((pkg) => {
             const featured = pkg.id === "essencia-tspa";
             return {
               key: pkg.id,
               first: featured,
               node: (
-              <Reveal delay={index * 90} className="h-full">
                 <article
                   className={`flex h-full flex-col rounded-[1.25rem] border p-7 transition hover:-translate-y-1 ${
                     featured ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card hover:border-primary/40"
@@ -74,11 +73,11 @@ export default function PackagesSection() {
                     Quero este pacote →
                   </a>
                 </article>
-              </Reveal>
               ),
             };
           })}
         />
+        </Reveal>
         <p className="mx-auto mt-8 max-w-2xl text-center text-sm leading-relaxed text-muted-foreground">
           Os pacotes são pessoais. Cancelando com pelo menos 24 horas de antecedência, a sessão volta para o seu pacote; falta sem aviso conta como sessão usada.
         </p>
