@@ -185,6 +185,8 @@
 
 html {
   scroll-behavior: smooth;
+  /* Celular: dois toques rápidos (ao deslizar os cartões) não dão zoom; o zoom de pinça continua */
+  touch-action: manipulation;
 }
 
 /* Nada passa da largura da tela: no celular, ao diminuir o zoom, não sobra faixa em branco do lado

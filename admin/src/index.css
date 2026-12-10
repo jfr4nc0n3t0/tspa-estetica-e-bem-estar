@@ -72,6 +72,8 @@
     -webkit-tap-highlight-color: transparent;
     /* O "puxar para atualizar" é o do painel (PullToRefresh), não o do navegador */
     overscroll-behavior-y: none;
+    /* Dois toques rápidos ao deslizar não dão zoom; o zoom de pinça continua */
+    touch-action: manipulation;
   }
   body {
     @apply bg-background font-sans text-foreground antialiased;
