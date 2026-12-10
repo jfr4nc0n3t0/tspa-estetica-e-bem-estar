@@ -1,20 +1,19 @@
-import { useEffect, useMemo, useState } from "react";
-import { Link } from "wouter";
-import { addDays, addMonths, addYears, differenceInCalendarDays, endOfMonth, endOfYear, getYear, setMonth as withMonth, startOfMonth, startOfYear } from "date-fns";
-import { CalendarClock, ChevronLeft, ChevronRight, FileText, Gift, Plus, Receipt, Repeat, Wallet } from "lucide-react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Link, useLocation } from "wouter";
+import { addMonths, addYears, differenceInCalendarDays, endOfMonth, endOfYear, getYear, setMonth as withMonth, startOfMonth, startOfYear } from "date-fns";
+import { ArrowDownLeft, ArrowUpRight, ChevronLeft, ChevronRight, FileText, Gift, Plus, Receipt, Repeat } from "lucide-react";
 import { Popover } from "../components/Popover";
 import { GiftCardSheet } from "./GiftCardSheet";
 import { GiftCardsSheet, loadGiftSummary } from "./GiftCardsSheet";
 import { Sheet } from "../components/Sheet";
 import { useConfirm } from "../components/Confirm";
 import { useToast } from "../components/Toast";
-import { Badge, Button, Card, Empty, ErrorBox, Field, Input, PageHeader, SectionTitle, Segmented, Select, Spinner, Stat, Switch, cx } from "../components/ui";
+import { Badge, Button, Card, Empty, ErrorBox, Field, Input, PageHeader, SectionTitle, Segmented, Select, Spinner, Switch, cx } from "../components/ui";
 import { friendlyError } from "../lib/errors";
 import { brl, cap, fmt, toDateInput } from "../lib/format";
 import { useAppData } from "../lib/appData";
 import { useLoad } from "../lib/hooks";
 import { countInvoicesToRequest } from "./Notas";
-import { loadPaidUnscheduled } from "./Pagos";
 import { PrepaySheet } from "./PrepaySheet";
 import { run, supabase } from "../lib/supabase";
 import {
@@ -31,6 +30,12 @@ import {
 
 type View = "mes" | "ano";
 
+const TODO_LIMIT = 5;
+const TX_LIMIT = 8;
+
+/** "Aluguel da sala" vira "aluguel da sala" (siglas como "DAS" ficam iguais) */
+const lowerFirst = (text: string) => (/^[A-ZÀ-Ý][a-zà-ÿ]/.test(text) ? text[0].toLowerCase() + text.slice(1) : text);
+
 export default function Financeiro() {
   const [view, setView] = useState<View>("mes");
   const [month, setMonth] = useState(() => startOfMonth(new Date()));
@@ -41,6 +46,7 @@ export default function Financeiro() {
   const [giftsOpen, setGiftsOpen] = useState(false);
   const [paying, setPaying] = useState<Transaction | null>(null);
   const { settings } = useAppData();
+  const [, navigate] = useLocation();
 
   // Período na tela: o mês escolhido ou o ano inteiro dele
   const from = toDateInput(view === "mes" ? month : startOfYear(month));
@@ -71,11 +77,6 @@ export default function Financeiro() {
     [tx.data],
   );
   const gifts = useLoad(loadGiftSummary, []);
-  const paid = useLoad(loadPaidUnscheduled, []);
-  const paidList = paid.data ?? [];
-  const paidTotal = paidList.reduce((s, i) => s + i.value, 0);
-  const paidClients = new Set(paidList.map((i) => i.clientId)).size;
-  const paidExpiring = paidList.filter((i) => i.expiresAt && i.expiresAt <= toDateInput(addDays(new Date(), 30))).length;
   const [prepaying, setPrepaying] = useState(false);
   const invoices = useLoad(() => countInvoicesToRequest(settings.invoices_since, settings.deposit_invoice), [settings.invoices_since, settings.deposit_invoice]);
 
@@ -88,7 +89,6 @@ export default function Financeiro() {
   const ticket = fromAppointments.length ? fromAppointments.reduce((s, t) => s + Number(t.amount), 0) / fromAppointments.length : 0;
   const paidOut = expenses.filter((t) => t.paid).reduce((s, t) => s + Number(t.amount), 0);
   const pendingList = pending.data ?? [];
-  const pendingTotal = pendingList.reduce((s, a) => s + amountDue(a), 0);
 
   const byCategory = useMemo(() => {
     const map = new Map<string, { kind: Transaction["kind"]; total: number }>();
@@ -111,7 +111,6 @@ export default function Financeiro() {
     recurring.reload();
     invoices.reload();
     gifts.reload();
-    paid.reload();
   };
 
   // Meses futuros: despesas fixas que ainda vão ser lançadas (só aviso, não entram nos totais)
@@ -122,6 +121,18 @@ export default function Financeiro() {
       : [];
   const projectedTotal = projected.reduce((s, r) => s + Number(r.amount), 0);
 
+  const activeRecurring = recurringList.filter((r) => r.active);
+  const result = totalIn - totalOut;
+
+  // Lançamentos com filtro; as previstas são despesas
+  const [txFilter, setTxFilter] = useState<"todos" | Transaction["kind"]>("todos");
+  const [showAllTx, setShowAllTx] = useState(false);
+  const [showAllTodos, setShowAllTodos] = useState(false);
+  const [fixasOpen, setFixasOpen] = useState(false);
+  useEffect(() => setShowAllTx(false), [from, txFilter]);
+  const shownTx = txFilter === "todos" ? list : list.filter((t) => t.kind === txFilter);
+  const shownProjected = txFilter === "entrada" ? [] : projected;
+
   function openMonth(index: number) {
     setMonth(startOfMonth(withMonth(month, index)));
     setView("mes");
@@ -131,15 +142,51 @@ export default function Financeiro() {
   const today = toDateInput(new Date());
 
   const unpaidList = unpaid.data ?? [];
-  const unpaidTotal = unpaidList.reduce((s, t) => s + Number(t.amount), 0);
-  const overdue = unpaidList.filter((t) => t.date < today).length;
-  const nextDue = unpaidList.find((t) => t.date >= today);
-  const unpaidHint =
-    unpaidList.length === 0
-      ? "tudo pago"
-      : overdue > 0
-        ? `${overdue} atrasada${overdue > 1 ? "s" : ""}`
-        : `${unpaidList.length} conta${unpaidList.length > 1 ? "s" : ""}${nextDue ? ` · vence dia ${Number(nextDue.date.slice(8, 10))}` : ""}`;
+
+  // Para fazer: contas (a mais atrasada primeiro), clientes que não pagaram e notas a pedir
+  type Todo = { key: string; tone: "pagar" | "receber" | "nota"; title: string; sub: ReactNode; open: () => void; act: () => void; actLabel: string };
+  const todos: Todo[] = [
+    ...unpaidList.map((t): Todo => ({
+      key: `pagar-${t.id}`,
+      tone: "pagar",
+      title: `Pagar ${lowerFirst(t.description || t.category)}`,
+      sub: (
+        <>
+          <span className="tabular-nums">{brl(t.amount)}</span>
+          <DueBadge date={t.date} today={today} />
+        </>
+      ),
+      open: () => setEditing(t),
+      act: () => setPaying(t),
+      actLabel: "Paguei",
+    })),
+    ...pendingList.map((a): Todo => ({
+      key: `receber-${a.id}`,
+      tone: "receber",
+      title: `Receber de ${a.clients?.name ?? "cliente"}`,
+      sub: (
+        <span className="truncate">
+          <span className="tabular-nums">{brl(amountDue(a))}</span> · {a.service_name} em {fmt(a.starts_at, "dd/MM")}
+        </span>
+      ),
+      open: () => setReceiving(a),
+      act: () => setReceiving(a),
+      actLabel: "Recebi",
+    })),
+    ...(invoices.data && invoices.data.count > 0
+      ? [
+          {
+            key: "notas",
+            tone: "nota" as const,
+            title: `Pedir ${invoices.data.count} nota${invoices.data.count > 1 ? "s" : ""} fiscal${invoices.data.count > 1 ? "s" : ""}`.replace("fiscals", "fiscais"),
+            sub: <span className="tabular-nums">{brl(invoices.data.total)} ao contador</span>,
+            open: () => navigate("/financeiro/notas"),
+            act: () => navigate("/financeiro/notas"),
+            actLabel: "Abrir",
+          },
+        ]
+      : []),
+  ];
 
   return (
     <>
@@ -209,182 +256,112 @@ export default function Financeiro() {
         <Spinner />
       ) : (
         <>
-          <div className="mt-4 grid grid-cols-2 gap-2 md:grid-cols-5 md:gap-3">
-            <Stat label="Entradas" value={brl(totalIn)} />
-            <Stat label="Despesas" value={brl(totalOut)} hint={paidOut < totalOut ? (paidOut > 0 ? `${brl(paidOut)} pagos` : "nada pago ainda") : totalOut > 0 ? "tudo pago" : undefined} />
-            <Stat label="Resultado" value={brl(totalIn - totalOut)} tone={totalIn - totalOut >= 0 ? "positive" : "negative"} />
-            <Stat
-              label="A pagar"
-              value={brl(unpaidTotal)}
-              hint={unpaidHint}
-              tone={overdue > 0 ? "negative" : undefined}
-              className={cx(unpaidList.length > 0 && "border-ochre/50")}
-            />
-            <Stat className="col-span-2 md:col-span-1" label="Ticket médio" value={brl(ticket)} hint={`${fromAppointments.length} atendimentos pagos`} />
-          </div>
-
-          {projected.length > 0 && (
-            <p className="mt-2 flex items-center gap-1.5 text-sm text-muted-foreground">
-              <Repeat className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              Previstas: {brl(projectedTotal)} em {projected.length} despesa{projected.length > 1 ? "s" : ""} fixa{projected.length > 1 ? "s" : ""}, lançadas
-              quando o mês chegar.
+          {/* Quanto sobrou: o número que importa, com entrou × saiu */}
+          <Card className="mt-4 p-4 sm:p-5">
+            <p className="text-sm text-muted-foreground">{view === "mes" ? "Sobrou no mês" : "Sobrou no ano"}</p>
+            <p className={cx("mt-0.5 text-[2rem] font-semibold leading-tight tabular-nums sm:text-4xl", result >= 0 ? "text-primary" : "text-danger")}>
+              {brl(result)}
             </p>
-          )}
+            {totalIn + totalOut > 0 && (
+              <div className="mt-3 flex h-2.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                <div className="bg-chart-in" style={{ width: `${(totalIn / (totalIn + totalOut)) * 100}%` }} />
+                <div className="flex-1 bg-chart-out" />
+              </div>
+            )}
+            <div className="mt-2 flex justify-between gap-4">
+              <div>
+                <p className="flex items-center gap-1.5 text-xs text-muted-foreground"><span className="h-2 w-2 rounded-full bg-chart-in" /> Entradas</p>
+                <p className="font-medium tabular-nums">{brl(totalIn)}</p>
+              </div>
+              <div className="text-right">
+                <p className="flex items-center justify-end gap-1.5 text-xs text-muted-foreground"><span className="h-2 w-2 rounded-full bg-chart-out" /> Despesas</p>
+                <p className="font-medium tabular-nums">{brl(totalOut)}</p>
+                {paidOut < totalOut && <p className="text-xs text-muted-foreground">{paidOut > 0 ? `${brl(totalOut - paidOut)} ainda a pagar` : "nada pago ainda"}</p>}
+              </div>
+            </div>
+            {projected.length > 0 && (
+              <p className="mt-3 flex items-center gap-1.5 border-t border-border/70 pt-3 text-xs text-muted-foreground">
+                <Repeat className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                Ainda entram {brl(projectedTotal)} em despesas fixas quando o mês chegar.
+              </p>
+            )}
+            {view === "ano" && fromAppointments.length > 0 && (
+              <p className="mt-3 border-t border-border/70 pt-3 text-xs text-muted-foreground">
+                Ticket médio {brl(ticket)} em {fromAppointments.length} atendimento{fromAppointments.length > 1 ? "s" : ""} pagos.
+              </p>
+            )}
+          </Card>
 
           {view === "ano" && <YearOverview year={getYear(month)} transactions={list} onMonth={openMonth} />}
 
-          {/* A pagar: todas as despesas em aberto, a mais atrasada primeiro */}
-          {unpaidList.length > 0 && (
+          {/* Para fazer: contas, clientes que não pagaram e notas a pedir, numa lista só */}
+          {view === "mes" && todos.length > 0 && (
             <>
-              <SectionTitle action={<span className="text-sm font-semibold tabular-nums text-taupe">{brl(unpaidTotal)}</span>}>A pagar</SectionTitle>
+              <SectionTitle action={<span className="text-sm text-muted-foreground">{todos.length}</span>}>Para fazer</SectionTitle>
               <Card className="divide-y divide-border/70">
-                {unpaidList.map((t) => (
-                  <div key={t.id} className="flex items-center gap-3 px-4 py-3">
-                    <button type="button" onClick={() => setEditing(t)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
-                      <div className="w-10 shrink-0 text-center">
-                        <p className="text-base font-semibold leading-none tabular-nums">{fmt(t.date, "dd")}</p>
-                        <p className="text-[0.65rem] uppercase text-muted-foreground">{fmt(t.date, "MMM")}</p>
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate font-medium">{t.description || t.category}</p>
-                        <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs">
-                          <span className="tabular-nums text-sm text-muted-foreground">{brl(t.amount)}</span>
-                          {t.recurring_id && (
-                            <Badge className="bg-muted text-muted-foreground">
-                              <Repeat className="h-3 w-3" aria-hidden="true" /> fixa
-                            </Badge>
-                          )}
-                          <DueBadge date={t.date} today={today} />
-                        </p>
-                      </div>
+                {(showAllTodos ? todos : todos.slice(0, TODO_LIMIT)).map((t) => (
+                  <div key={t.key} className="flex items-center gap-3 px-4 py-3">
+                    <button type="button" onClick={t.open} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+                      <span
+                        className={cx(
+                          "grid h-8 w-8 shrink-0 place-items-center rounded-xl",
+                          t.tone === "pagar" && "bg-danger/10 text-danger",
+                          t.tone === "receber" && "bg-primary/10 text-primary",
+                          t.tone === "nota" && "bg-ochre/15 text-ochre",
+                        )}
+                        aria-hidden="true"
+                      >
+                        {t.tone === "pagar" ? <ArrowUpRight className="h-4 w-4" /> : t.tone === "receber" ? <ArrowDownLeft className="h-4 w-4" /> : <FileText className="h-4 w-4" />}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-medium">{t.title}</span>
+                        <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">{t.sub}</span>
+                      </span>
                     </button>
-                    <Button size="sm" variant="secondary" onClick={() => setPaying(t)}>
-                      Paguei
+                    <Button size="sm" variant="secondary" onClick={t.act}>
+                      {t.actLabel}
                     </Button>
                   </div>
                 ))}
+                {todos.length > TODO_LIMIT && (
+                  <button type="button" onClick={() => setShowAllTodos((v) => !v)} className="block w-full px-4 py-3 text-center text-sm font-medium text-primary hover:bg-muted/50">
+                    {showAllTodos ? "Mostrar menos" : `Ver mais ${todos.length - TODO_LIMIT}`}
+                  </button>
+                )}
               </Card>
             </>
           )}
 
-          {/* A receber */}
-          <SectionTitle>A receber</SectionTitle>
-          {pendingList.length === 0 ? (
-            <Card className="px-4 py-4 text-sm text-muted-foreground">Tudo recebido. Nenhum atendimento concluído sem pagamento.</Card>
-          ) : (
-            <Card>
-              <div className="flex items-center justify-between border-b border-border/70 px-4 py-3">
-                <span className="text-sm text-muted-foreground">{pendingList.length} atendimento(s) concluído(s)</span>
-                <span className="font-semibold tabular-nums text-taupe">{brl(pendingTotal)}</span>
-              </div>
-              <ul className="divide-y divide-border/70">
-                {pendingList.map((a) => (
-                  <li key={a.id} className="flex items-center gap-3 px-4 py-3">
-                    <CalendarClock className="h-4 w-4 shrink-0 text-muted-foreground" />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate font-medium">{a.clients?.name}</p>
-                      <p className="truncate text-sm text-muted-foreground">
-                        {a.service_name} · {fmt(a.starts_at, "dd/MM")}
-                      </p>
-                    </div>
-                    <span className="tabular-nums">{brl(amountDue(a))}</span>
-                    <Button size="sm" variant="secondary" onClick={() => setReceiving(a)}>
-                      Recebi
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            </Card>
-          )}
-
-          {/* Vales-presente com saldo */}
-          <SectionTitle>Vales-presente</SectionTitle>
-          <Card>
-            <button type="button" onClick={() => setGiftsOpen(true)} className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-muted/50">
-              <Gift className="h-4 w-4 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1">
-                <span className="block font-medium">
-                  {gifts.data && gifts.data.count > 0 ? `${gifts.data.count} vale${gifts.data.count > 1 ? "s" : ""} com saldo` : "Nenhum vale com saldo"}
-                </span>
-                <span className="block text-sm text-muted-foreground">
-                  {gifts.data && gifts.data.count > 0
-                    ? `${brl(gifts.data.balance)} para usar${gifts.data.expiring ? ` · ${gifts.data.expiring} vence${gifts.data.expiring > 1 ? "m" : ""} em 7 dias` : ""}`
-                    : "Ver vales e vender um novo"}
-                </span>
-              </span>
-              <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
-            </button>
-          </Card>
-
-          {/* Recebido e ainda não usado: a lista fica em Clientes → "Pagou, falta agendar" */}
-          {paidList.length > 0 && (
+          {/* Por categoria: fica na visão do ano, junto do mês a mês */}
+          {view === "ano" && (
             <>
-              <SectionTitle>Recebido, falta usar</SectionTitle>
-              <Card>
-                <Link href="/clientes?filtro=pagou" className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-muted/50">
-                  <Wallet className="h-4 w-4 shrink-0 text-muted-foreground" />
-                  <span className="min-w-0 flex-1">
-                    <span className="block font-medium">
-                      {brl(paidTotal)} de {paidClients} cliente{paidClients > 1 ? "s" : ""}
-                    </span>
-                    <span className="block text-sm text-muted-foreground">
-                      Sessões pagas e créditos sem horário{paidExpiring ? ` · ${paidExpiring} vence${paidExpiring > 1 ? "m" : ""} em 30 dias` : ""} · ver em Clientes
-                    </span>
-                  </span>
-                  <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
-                </Link>
-              </Card>
+              <SectionTitle>Por categoria no ano</SectionTitle>
+              {byCategory.length === 0 ? (
+                <Card className="px-4 py-4 text-sm text-muted-foreground">Sem lançamentos neste ano.</Card>
+              ) : (
+                <Card className="space-y-3 p-4">
+                  {byCategory.map((c) => (
+                    <div key={`${c.kind}-${c.category}`}>
+                      <div className="mb-1 flex justify-between text-sm">
+                        <span>
+                          {c.category} <span className="text-xs text-muted-foreground">· {c.kind === "entrada" ? "entrada" : "despesa"}</span>
+                        </span>
+                        <span className="tabular-nums">{brl(c.total)}</span>
+                      </div>
+                      <div className="h-2.5 overflow-hidden rounded-full bg-muted">
+                        <div
+                          className={cx("h-full rounded-full", c.kind === "entrada" ? "bg-chart-in" : "bg-chart-out")}
+                          style={{ width: `${(c.total / maxCategory) * 100}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </Card>
+              )}
             </>
           )}
 
-          {/* Notas fiscais (pedido ao contador) */}
-          <SectionTitle>Notas fiscais</SectionTitle>
-          <Card>
-            <Link href="/financeiro/notas" className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-muted/50">
-              <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1">
-                <span className="block font-medium">
-                  {invoices.data && invoices.data.count > 0
-                    ? `${invoices.data.count} nota${invoices.data.count > 1 ? "s" : ""} para pedir`
-                    : "Notas em dia"}
-                </span>
-                <span className="block text-sm text-muted-foreground">Pedir ao contador, registrar e enviar à cliente</span>
-              </span>
-              {invoices.data && invoices.data.count > 0 && <span className="font-semibold tabular-nums text-taupe">{brl(invoices.data.total)}</span>}
-              <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
-            </Link>
-          </Card>
-
-          {/* Gráfico por categoria */}
-          <SectionTitle>{view === "ano" ? "Por categoria no ano" : "Por categoria"}</SectionTitle>
-          {byCategory.length === 0 ? (
-            <Card className="px-4 py-4 text-sm text-muted-foreground">Sem lançamentos {view === "ano" ? "neste ano" : "neste mês"}.</Card>
-          ) : (
-            <Card className="space-y-3 p-4">
-              <div className="flex gap-4 text-xs text-muted-foreground">
-                <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-chart-in" /> Entradas</span>
-                <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-chart-out" /> Despesas</span>
-              </div>
-              {byCategory.map((c) => (
-                <div key={`${c.kind}-${c.category}`}>
-                  <div className="mb-1 flex justify-between text-sm">
-                    <span>
-                      {c.category} <span className="text-xs text-muted-foreground">· {c.kind === "entrada" ? "entrada" : "despesa"}</span>
-                    </span>
-                    <span className="tabular-nums">{brl(c.total)}</span>
-                  </div>
-                  <div className="h-2.5 overflow-hidden rounded-full bg-muted">
-                    <div
-                      className={cx("h-full rounded-full", c.kind === "entrada" ? "bg-chart-in" : "bg-chart-out")}
-                      style={{ width: `${(c.total / maxCategory) * 100}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </Card>
-          )}
-
-          {/* Lançamentos (só no mês) */}
+          {/* Lançamentos do mês: os mais recentes, com filtro */}
           {view === "mes" && (
             <>
               <SectionTitle>Lançamentos</SectionTitle>
@@ -393,92 +370,120 @@ export default function Financeiro() {
                   Agendamentos marcados como pagos entram sozinhos. Despesas você adiciona aqui.
                 </Empty>
               ) : (
-                <Card className="divide-y divide-border/70">
-                  {projected.map((r) => (
-                    <button key={`prevista-${r.id}`} type="button" onClick={() => setEditingRecurring(r)} className="flex w-full items-center gap-3 bg-muted/30 px-4 py-3 text-left text-muted-foreground hover:bg-muted/50">
-                      <div className="w-10 shrink-0 text-center">
-                        <p className="text-base font-semibold leading-none tabular-nums">{String(r.day_of_month).padStart(2, "0")}</p>
-                        <p className="text-[0.65rem] uppercase">{fmt(month, "MMM")}</p>
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate font-medium">{r.description}</p>
-                        <p className="flex items-center gap-1.5 truncate text-xs">
-                          {r.category} <Badge className="border border-dashed border-border bg-transparent">prevista</Badge>
-                        </p>
-                      </div>
-                      <span className="font-semibold tabular-nums">− {brl(r.amount)}</span>
-                    </button>
-                  ))}
-                  {list.map((t) => (
-                    <button key={t.id} type="button" onClick={() => setEditing(t)} className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-muted/50">
-                      <div className="w-10 shrink-0 text-center">
-                        <p className="text-base font-semibold leading-none tabular-nums">{fmt(t.date, "dd")}</p>
-                        <p className="text-[0.65rem] uppercase text-muted-foreground">{fmt(t.date, "MMM")}</p>
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate font-medium">{t.description || t.category}</p>
-                        <p className="flex items-center gap-1.5 truncate text-xs text-muted-foreground">
-                          {t.category}
-                          {t.payment_method && ` · ${PAYMENT_LABEL[t.payment_method]}`}
-                          {t.appointment_id && <Badge className="bg-primary/10 text-primary">agenda</Badge>}
-                          {t.appointments && t.appointments.starts_at.slice(0, 10) !== t.date && (
-                            <span className="text-muted-foreground">· atendimento em {fmt(t.appointments.starts_at, "dd/MM/yy")}</span>
-                          )}
-                          {t.recurring_id && (
-                            <Badge className="bg-muted text-muted-foreground">
-                              <Repeat className="h-3 w-3" aria-hidden="true" /> fixa
-                            </Badge>
-                          )}
-                          {t.kind === "despesa" && !t.paid && <Badge className="bg-ochre/15 text-ochre">a pagar</Badge>}
-                          {t.kind === "despesa" && t.paid && t.paid_at && (t.recurring_id || t.paid_at !== t.date) && (
-                            <Badge className="bg-muted text-muted-foreground">pago {fmt(`${t.paid_at}T00:00:00`, "dd/MM")}</Badge>
-                          )}
-                        </p>
-                      </div>
-                      <span className={cx("font-semibold tabular-nums", t.kind === "entrada" ? "text-primary" : "text-taupe")}>
-                        {t.kind === "entrada" ? "+" : "−"} {brl(t.amount)}
-                      </span>
-                    </button>
-                  ))}
-                </Card>
+                <>
+                  <Segmented
+                    value={txFilter}
+                    onChange={setTxFilter}
+                    className="mb-3 md:max-w-sm"
+                    options={[
+                      { value: "todos", label: "Todos" },
+                      { value: "entrada", label: "Entradas" },
+                      { value: "despesa", label: "Despesas" },
+                    ]}
+                  />
+                  {shownTx.length === 0 && shownProjected.length === 0 ? (
+                    <Card className="px-4 py-4 text-sm text-muted-foreground">
+                      {txFilter === "entrada" ? "Nenhuma entrada neste mês." : "Nenhuma despesa neste mês."}
+                    </Card>
+                  ) : (
+                    <Card className="divide-y divide-border/70">
+                      {shownProjected.map((r) => (
+                        <button key={`prevista-${r.id}`} type="button" onClick={() => setEditingRecurring(r)} className="flex w-full items-center gap-3 bg-muted/30 px-4 py-3 text-left text-muted-foreground hover:bg-muted/50">
+                          <div className="w-10 shrink-0 text-center">
+                            <p className="text-base font-semibold leading-none tabular-nums">{String(r.day_of_month).padStart(2, "0")}</p>
+                            <p className="text-[0.65rem] uppercase">{fmt(month, "MMM")}</p>
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate font-medium">{r.description}</p>
+                            <p className="flex items-center gap-1.5 truncate text-xs">
+                              {r.category} <Badge className="border border-dashed border-border bg-transparent">prevista</Badge>
+                            </p>
+                          </div>
+                          <span className="font-semibold tabular-nums">− {brl(r.amount)}</span>
+                        </button>
+                      ))}
+                      {(showAllTx ? shownTx : shownTx.slice(0, TX_LIMIT)).map((t) => (
+                        <button key={t.id} type="button" onClick={() => setEditing(t)} className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-muted/50">
+                          <div className="w-10 shrink-0 text-center">
+                            <p className="text-base font-semibold leading-none tabular-nums">{fmt(t.date, "dd")}</p>
+                            <p className="text-[0.65rem] uppercase text-muted-foreground">{fmt(t.date, "MMM")}</p>
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate font-medium">{t.description || t.category}</p>
+                            <p className="flex items-center gap-1.5 truncate text-xs text-muted-foreground">
+                              {t.category}
+                              {t.payment_method && ` · ${PAYMENT_LABEL[t.payment_method]}`}
+                              {t.recurring_id && <Repeat className="h-3 w-3 shrink-0" aria-label="fixa" />}
+                            </p>
+                          </div>
+                          <span className={cx("font-semibold tabular-nums", t.kind === "entrada" ? "text-primary" : "text-taupe")}>
+                            {t.kind === "entrada" ? "+" : "−"} {brl(t.amount)}
+                          </span>
+                        </button>
+                      ))}
+                      {shownTx.length > TX_LIMIT && (
+                        <button type="button" onClick={() => setShowAllTx((v) => !v)} className="block w-full px-4 py-3 text-center text-sm font-medium text-primary hover:bg-muted/50">
+                          {showAllTx ? "Mostrar menos" : `Ver todos os ${shownTx.length}`}
+                        </button>
+                      )}
+                    </Card>
+                  )}
+                </>
               )}
 
-              <SectionTitle
-                action={
-                  <Button size="sm" variant="secondary" onClick={() => setEditing("new-recurring")}>
-                    <Plus className="h-4 w-4" /> Fixa
-                  </Button>
-                }
-              >
-                Despesas fixas
-              </SectionTitle>
-              {recurringList.length === 0 ? (
-                <Card className="px-4 py-4 text-sm text-muted-foreground">
-                  Aluguel, internet, contador… Cadastre uma vez e ela é lançada sozinha todo mês.
-                </Card>
-              ) : (
-                <Card className="divide-y divide-border/70">
-                  {recurringList.map((r) => (
-                    <button key={r.id} type="button" onClick={() => setEditingRecurring(r)} className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-muted/50">
-                      <Repeat className={cx("h-4 w-4 shrink-0", r.active ? "text-primary" : "text-muted-foreground")} aria-hidden="true" />
-                      <div className="min-w-0 flex-1">
-                        <p className={cx("truncate font-medium", !r.active && "text-muted-foreground")}>{r.description}</p>
-                        <p className="truncate text-xs text-muted-foreground">
-                          {r.category} · todo dia {r.day_of_month}
-                          {r.payment_method && ` · ${PAYMENT_LABEL[r.payment_method]}`}
-                        </p>
-                      </div>
-                      {!r.active && <Badge>pausada</Badge>}
-                      <span className="tabular-nums">{brl(r.amount)}</span>
-                    </button>
-                  ))}
-                </Card>
-              )}
+              {/* Atalhos do que não é do mês: notas, vales e despesas fixas */}
+              <Card className="mt-6 divide-y divide-border/70">
+                <Link href="/financeiro/notas" className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-muted/50">
+                  <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-medium">Notas fiscais</span>
+                    <span className="block text-sm text-muted-foreground">
+                      {invoices.data && invoices.data.count > 0 ? `${invoices.data.count} para pedir` : "Em dia"}
+                    </span>
+                  </span>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                </Link>
+                <button type="button" onClick={() => setGiftsOpen(true)} className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-muted/50">
+                  <Gift className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-medium">Vales-presente</span>
+                    <span className="block text-sm text-muted-foreground">
+                      {gifts.data && gifts.data.count > 0
+                        ? `${gifts.data.count} com saldo · ${brl(gifts.data.balance)}${gifts.data.expiring ? ` · ${gifts.data.expiring} vence${gifts.data.expiring > 1 ? "m" : ""} em 7 dias` : ""}`
+                        : "Nenhum com saldo"}
+                    </span>
+                  </span>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                </button>
+                <button type="button" onClick={() => setFixasOpen(true)} className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-muted/50">
+                  <Repeat className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-medium">Despesas fixas</span>
+                    <span className="block text-sm text-muted-foreground">
+                      {activeRecurring.length > 0 ? `${activeRecurring.length} por mês · ${brl(activeRecurring.reduce((s, r) => s + Number(r.amount), 0))}` : "Aluguel, internet, contador…"}
+                    </span>
+                  </span>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                </button>
+              </Card>
             </>
           )}
         </>
       )}
 
+      <PaySheet transaction={paying} today={today} onClose={() => setPaying(null)} onSaved={reloadAll} />
+      <ReceiveSheet appointment={receiving} onClose={() => setReceiving(null)} onSaved={reloadAll} />
+      <GiftCardSheet open={sellingGift} onClose={() => setSellingGift(false)} onSaved={reloadAll} gift={null} />
+      <PrepaySheet open={prepaying} onClose={() => setPrepaying(false)} onSaved={reloadAll} client={null} />
+      <GiftCardsSheet open={giftsOpen} onClose={() => setGiftsOpen(false)} onChanged={reloadAll} />
+      <RecurringListSheet
+        open={fixasOpen}
+        items={recurringList}
+        onClose={() => setFixasOpen(false)}
+        onOpen={setEditingRecurring}
+        onNew={() => setEditing("new-recurring")}
+      />
+      <RecurringSheet item={editingRecurring} onClose={() => setEditingRecurring(null)} onSaved={reloadAll} />
       <TransactionSheet
         transaction={editing === "new" || editing === "new-recurring" ? null : editing}
         defaultRecurring={editing === "new-recurring"}
@@ -487,12 +492,6 @@ export default function Financeiro() {
         onClose={() => setEditing(null)}
         onSaved={reloadAll}
       />
-      <PaySheet transaction={paying} today={today} onClose={() => setPaying(null)} onSaved={reloadAll} />
-      <ReceiveSheet appointment={receiving} onClose={() => setReceiving(null)} onSaved={reloadAll} />
-      <GiftCardSheet open={sellingGift} onClose={() => setSellingGift(false)} onSaved={reloadAll} gift={null} />
-      <PrepaySheet open={prepaying} onClose={() => setPrepaying(false)} onSaved={reloadAll} client={null} />
-      <GiftCardsSheet open={giftsOpen} onClose={() => setGiftsOpen(false)} onChanged={reloadAll} />
-      <RecurringSheet item={editingRecurring} onClose={() => setEditingRecurring(null)} onSaved={reloadAll} />
     </>
   );
 }
@@ -850,7 +849,7 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
                 checked={paid}
                 onChange={setPaid}
                 label="Pago"
-                description={paid ? "Já saiu do caixa." : "Desligado: fica em “A pagar” até você marcar."}
+                description={paid ? "Já saiu do caixa." : "Desligado: fica em “Para fazer” até você marcar."}
               />
               {paid && (
                 <Field label="Pago em">
@@ -1116,6 +1115,49 @@ function PaySheet({ transaction, today, onClose, onSaved }: { transaction: Trans
           </div>
           {error && <p className="rounded-xl bg-danger/10 px-3.5 py-3 text-sm text-danger">{error}</p>}
         </div>
+      )}
+    </Sheet>
+  );
+}
+
+/** Lista das despesas fixas: tocar abre para editar; o botão cadastra uma nova */
+function RecurringListSheet({ open, items, onClose, onOpen, onNew }: {
+  open: boolean;
+  items: RecurringExpense[];
+  onClose: () => void;
+  onOpen: (item: RecurringExpense) => void;
+  onNew: () => void;
+}) {
+  return (
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title="Despesas fixas"
+      footer={
+        <Button className="w-full" onClick={onNew}>
+          <Plus className="h-4 w-4" /> Nova despesa fixa
+        </Button>
+      }
+    >
+      {items.length === 0 ? (
+        <p className="text-sm text-muted-foreground">Aluguel, internet, contador… Cadastre uma vez e ela é lançada sozinha todo mês.</p>
+      ) : (
+        <Card className="divide-y divide-border/70">
+          {items.map((r) => (
+            <button key={r.id} type="button" onClick={() => onOpen(r)} className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-muted/50">
+              <Repeat className={cx("h-4 w-4 shrink-0", r.active ? "text-primary" : "text-muted-foreground")} aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <p className={cx("truncate font-medium", !r.active && "text-muted-foreground")}>{r.description}</p>
+                <p className="truncate text-xs text-muted-foreground">
+                  {r.category} · todo dia {r.day_of_month}
+                  {r.payment_method && ` · ${PAYMENT_LABEL[r.payment_method]}`}
+                </p>
+              </div>
+              {!r.active && <Badge>pausada</Badge>}
+              <span className="tabular-nums">{brl(r.amount)}</span>
+            </button>
+          ))}
+        </Card>
       )}
     </Sheet>
   );
