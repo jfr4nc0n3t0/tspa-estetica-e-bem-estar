@@ -63,12 +63,14 @@ export default function MobileRail({
     <div className={className}>
       <div
         ref={rail}
-        className={`no-scrollbar -mx-5 flex snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain scroll-px-5 px-5 pb-2 ${RAIL[from]} ${grid}`}
+        className={`no-scrollbar relative -mx-5 flex snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain scroll-px-5 px-5 pb-2 ${RAIL[from]} ${grid}`}
       >
         {items.map((item) => (
           <div
             key={item.key}
-            className={`shrink-0 snap-start ${many ? "basis-[82%]" : "basis-full"} ${item.first ? "order-first" : ""} ${ITEM[from]} ${item.className ?? ""}`}
+            // relative: o que for "absolute" lá dentro (ex.: textos só para leitor de tela) fica preso ao cartão,
+            // e não à página; senão um cartão fora da tela alarga a página e o celular dá zoom ao rolar
+            className={`relative shrink-0 snap-start ${many ? "basis-[82%]" : "basis-full"} ${item.first ? "order-first" : ""} ${ITEM[from]} ${item.className ?? ""}`}
           >
             {item.node}
           </div>

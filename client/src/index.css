@@ -193,6 +193,8 @@ html {
    (os cartões que passam para o lado rolam dentro do próprio trilho). O corte fica na caixa que
    envolve o site, não em html/body: no iPhone, cortar html/body atrapalha mover a tela com zoom. */
 .page-clip {
+  /* relative: o que for "absolute" sem caixa própria também fica dentro do corte */
+  position: relative;
   overflow-x: hidden;
   overflow-x: clip;
 }
