@@ -187,6 +187,14 @@ html {
   scroll-behavior: smooth;
 }
 
+/* Nada passa da largura da tela: no celular, ao diminuir o zoom, não sobra faixa em branco do lado
+   (os cartões que passam para o lado rolam dentro do próprio trilho) */
+html,
+body {
+  overflow-x: hidden;
+  overflow-x: clip;
+}
+
 h1, h2, h3, h4, .font-serif {
   letter-spacing: -0.01em;
 }
