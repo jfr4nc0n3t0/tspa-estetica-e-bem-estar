@@ -1723,12 +1723,7 @@ as $$
           select d.amount from public.appointment_deposits d
            where d.appointment_id = a.id
              and (d.invoice_status is not null
-                  or coalesce((select s.deposit_invoice from public.settings s where s.id = 1), 'separada') = 'separada'
-                  -- Uma nota ao quitar: o sinal tem nota própria se a cliente não quitou no mesmo mês
-                  or (case when a.paid and a.paid_at is not null
-                           then date_trunc('month', a.paid_at) <> date_trunc('month', d.paid_at)
-                           else date_trunc('month', d.paid_at) < date_trunc('month', (now() at time zone 'America/Sao_Paulo')::date)
-                      end))
+                  or coalesce((select s.deposit_invoice from public.settings s where s.id = 1), 'separada') = 'separada')
         ), 0),
     0)
   from public.appointments a

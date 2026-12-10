@@ -173,27 +173,9 @@ export const MESSAGES: MessageDef[] = [
         name: "lista",
         label: "lista de atendimentos",
         sample:
-          "1. Nome: Ana Souza Lima\nCPF: 123.456.789-09\nEndereço: Rua das Flores, 120, apto 2 · Manaíra · João Pessoa/PB · CEP 58038-000\nServiço: Head Spa Ritual (06/12/2026)\nValor: R$ 230,00\n\n2. Nome: Carla Mendes\nCPF: 987.654.321-00\nEndereço: Av. Epitácio Pessoa, 1500 · Tambauzinho · João Pessoa/PB · CEP 58042-000\nServiço: Massagem Relaxante (06/12/2026)\nValor: R$ 130,00",
+          "1. Nome: Ana Souza Lima\nCPF: 123.456.789-09\nEndereço: Rua das Flores, 120, apto 2 · Manaíra · João Pessoa/PB · CEP 58038-000\nServiço: Head Spa Ritual (06/12/2026)\nValor: R$ 230,00\n\n2. Emitir no nome de: Thauany (TSpa) (cliente sem CPF: Carla Mendes)\nServiço: Massagem Relaxante (06/12/2026)\nValor: R$ 130,00",
       },
       { name: "total", label: "total", sample: "R$ 360,00" },
-    ],
-  },
-  {
-    key: "nota_mes",
-    group: "Nota fiscal",
-    title: "Nota do mês ao contador",
-    where: "Fechamento do mês, em Financeiro → Notas fiscais (atendimentos sem nota individual)",
-    body: "Olá! Nota do mês de {mes}, no nome de {empresa}:\n\n{servicos}\n\nTotal: {total} ({quantidade} atendimentos)\nObrigada! 🌿\n\nTSpa - Refúgio do Corpo e da Alma Ltda\nCNPJ: 68.725.471/0001-09",
-    vars: [
-      { name: "mes", label: "mês", sample: "novembro/2026" },
-      { name: "empresa", label: "nome na nota", sample: "Thauany (TSpa)" },
-      {
-        name: "servicos",
-        label: "serviços e valores",
-        sample: "• Head Spa Ritual: 5 × R$ 230,00 = R$ 1.150,00\n• Massagem Relaxante: 3 × R$ 130,00 = R$ 390,00\n• Ritual dos Pés: R$ 55,00",
-      },
-      { name: "total", label: "total", sample: "R$ 1.595,00" },
-      { name: "quantidade", label: "quantidade", sample: "9" },
     ],
   },
   {

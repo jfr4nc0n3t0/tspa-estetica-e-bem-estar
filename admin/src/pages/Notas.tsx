@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { addMonths, endOfMonth, endOfYear, startOfMonth, startOfYear, subMonths } from "date-fns";
 import { Link } from "wouter";
-import { CalendarCheck, CalendarDays, Check, ChevronLeft, Download, ExternalLink, MessageCircle, Paperclip, Search, Send, Settings2, SlidersHorizontal } from "lucide-react";
+import { CalendarDays, Check, ChevronLeft, Download, ExternalLink, MessageCircle, Paperclip, Search, Send, Settings2, SlidersHorizontal } from "lucide-react";
 import { useConfirm } from "../components/Confirm";
 import { DataList, type DataColumn } from "../components/DataList";
 import { InvoiceFileField } from "../components/InvoiceFileField";
@@ -52,7 +52,6 @@ import {
   invoiceGiftToClientMessage,
   invoicePaymentToClientMessage,
   invoiceToClientMessage,
-  monthInvoiceMessage,
   waLink,
 } from "../lib/whatsapp";
 
@@ -119,30 +118,19 @@ function invoiceQuery(since: string) {
   return supabase.from("appointments").select(SELECT).eq("paid", true).neq("status", "cancelado").gte("paid_at", since);
 }
 
-/** O sinal tem nota própria? (uma nota por pagamento, ou já foi pedido/emitido) */
 /**
- * O sinal tem nota própria? Sim se é uma nota por pagamento, se já foi pedido/emitido,
- * ou (uma nota ao quitar) se o mês do sinal acabou sem a cliente quitar naquele mês:
- * o sinal foi receita daquele mês e sai na nota dele.
+ * O sinal tem nota própria? Sim se é uma nota por pagamento ou se já foi pedido/emitido.
+ * Com "uma nota ao quitar", o sinal entra na nota do atendimento quando a cliente quitar.
  */
-const depositSeparate = (
-  d: Pick<DepositInfo, "invoice_status" | "paid_at"> | null | undefined,
-  mode: Settings["deposit_invoice"],
-  restPaidAt: string | null,
-) => {
-  if (!d) return false;
-  if (mode === "separada" || d.invoice_status) return true;
-  const month = d.paid_at.slice(0, 7);
-  if (restPaidAt) return restPaidAt.slice(0, 7) !== month;
-  return month < toDateInput(new Date()).slice(0, 7);
-};
+const depositSeparate = (d: Pick<DepositInfo, "invoice_status"> | null | undefined, mode: Settings["deposit_invoice"]) =>
+  Boolean(d && (mode === "separada" || d.invoice_status));
 
 /** Atendimento: a nota é do que a cliente pagou além do vale (e do sinal, quando ele tem nota própria) */
 function fromAppointment(a: InvoiceRow, mode: Settings["deposit_invoice"]): InvoiceItem {
   const price = Number(a.price);
   const giftAmount = a.gift_card_id ? Math.min(Number(a.gift_amount), price) : 0;
   const dep = Array.isArray(a.appointment_deposits) ? a.appointment_deposits[0] : a.appointment_deposits;
-  const deposit = dep && depositSeparate(dep, mode, a.paid ? a.paid_at : null) ? Number(dep.amount) : 0;
+  const deposit = dep && depositSeparate(dep, mode) ? Number(dep.amount) : 0;
   const diff = Math.max(0, price - giftAmount - deposit);
   const paidDay = a.paid_at ?? a.starts_at.slice(0, 10);
   return {
@@ -292,7 +280,7 @@ async function loadInvoiceItems(since: string, mode: Settings["deposit_invoice"]
     .filter((i) => i.invoice_status || i.amount > 0);
   const deps = deposits
     // Uma nota só ao quitar: o sinal entra no total do atendimento (a não ser que o atendimento tenha sido cancelado)
-    .filter((d) => depositSeparate(d, mode, d.appointments?.paid ? d.appointments.paid_at : null) || d.appointments?.status === "cancelado")
+    .filter((d) => depositSeparate(d, mode) || d.appointments?.status === "cancelado")
     .map(fromDeposit);
   return [...appts, ...deps, ...gifts.map(fromGift), ...packages.map(fromPackage)].sort((x, y) => x.date.localeCompare(y.date));
 }
@@ -304,8 +292,8 @@ export async function countInvoicesToRequest(since: string | null, mode: Setting
   return { count: items.length, total: items.reduce((s, i) => s + i.amount, 0) };
 }
 
-/** Um item no pedido ao contador: nome completo, CPF, endereço com CEP, serviço e valor */
-function invoiceLine(a: InvoiceItem) {
+/** Um item no pedido ao contador: nome completo, CPF, endereço com CEP, serviço e valor (sem CPF: no nome da TSpa) */
+function invoiceLine(a: InvoiceItem, company: string) {
   const c = a.clients;
   const address = c ? formatAddress(c) : "";
   const when = `pago em ${fmt(a.date, "dd/MM/yyyy")}${a.serviceDate ? `; atendimento em ${fmt(a.serviceDate, "dd/MM/yyyy")}` : ""}`;
@@ -313,10 +301,11 @@ function invoiceLine(a: InvoiceItem) {
     a.giftAmount > 0 && `${brl(a.giftAmount)} pagos com vale-presente`,
     a.deposit > 0 && `${brl(a.deposit)} de sinal com nota à parte`,
   ].filter(Boolean);
+  const who = c?.cpf
+    ? [`Nome: ${c.name}`, `CPF: ${formatCpf(c.cpf)}`, `Endereço: ${address || "não informado"}`]
+    : [`Emitir no nome de: ${company} (cliente sem CPF: ${c?.name ?? "Cliente"})`];
   return [
-    `Nome: ${c?.name ?? "Cliente"}`,
-    `CPF: ${c?.cpf ? formatCpf(c.cpf) : "não informado"}`,
-    `Endereço: ${address || "não informado"}`,
+    ...who,
     `Serviço: ${a.title} (${when})`,
     `Valor: ${brl(a.amount)}${parts.length ? ` (atendimento de ${brl(a.price)}; ${parts.join("; ")})` : ""}`,
   ].join("\n");
@@ -330,18 +319,6 @@ const KIND_LABEL: Record<InvoiceItem["kind"], [string, string]> = {
   pacote: ["pacote", "pacotes"],
 };
 
-/** "3 atendimentos, 1 sinal e 1 vale" */
-function countLabel(list: InvoiceItem[]) {
-  const parts = (Object.keys(KIND_LABEL) as InvoiceItem["kind"][])
-    .map((k) => {
-      const n = list.filter((i) => i.kind === k).length;
-      return n ? `${n} ${KIND_LABEL[k][n > 1 ? 1 : 0]}` : "";
-    })
-    .filter(Boolean);
-  if (!parts.length) return "nenhum item";
-  return parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} e ${parts[parts.length - 1]}`;
-}
-
 /** Marca os itens de uma vez (cada um na sua tabela) */
 async function updateItems(items: InvoiceItem[], patch: Record<string, string | null>) {
   const tables: InvoiceTable[] = ["appointments", "appointment_deposits", "gift_cards", "client_packages"];
@@ -353,7 +330,6 @@ async function updateItems(items: InvoiceItem[], patch: Record<string, string | 
 
 const monthOf = (a: { date: string }) => `${a.date.slice(0, 7)}-01`;
 const monthName = (month: string) => fmt(`${month}T00:00:00`, "MMMM");
-const monthLabel = (month: string) => cap(fmt(`${month}T00:00:00`, "MMMM 'de' yyyy"));
 
 /** Período da lista e dos totais */
 type PeriodKey = "mes" | "passado" | "3meses" | "ano" | "tudo" | "datas";
@@ -432,7 +408,6 @@ export default function Notas() {
   const [pageSize, setPageSize] = useState(20);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [issuing, setIssuing] = useState<InvoiceItem | null>(null);
-  const [closing, setClosing] = useState<string | null>(null);
   const [issuingMonth, setIssuingMonth] = useState<InvoiceMonth | null>(null);
   const [typingCpf, setTypingCpf] = useState<string | null>(null);
   const [cpf, setCpf] = useState("");
@@ -440,7 +415,6 @@ export default function Notas() {
   const [error, setError] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  const currentMonth = toDateInput(startOfMonth(new Date()));
   const range = periodRange(period, custom, since);
   // Antes de "Notas desde" não há nota a controlar
   const from = range.from > since ? range.from : since;
@@ -463,7 +437,6 @@ export default function Notas() {
   const rows = useMemo(() => data.data?.rows ?? [], [data.data]);
   const months = useMemo(() => data.data?.months ?? [], [data.data]);
   const monthByKey = useMemo(() => new Map(months.map((m) => [m.month, m])), [months]);
-  const closed = new Set(months.map((m) => m.month));
 
   /** Emitida, pedida ou sem nota (quem está na nota do mês segue a nota do mês) */
   const situation = (a: InvoiceItem): Situation =>
@@ -477,23 +450,11 @@ export default function Notas() {
   const fileOf = (a: InvoiceItem) => (a.invoice_status === "mes" ? monthByKey.get(monthOf(a))?.invoice_file ?? null : a.invoice_file);
   const numberOf = (a: InvoiceItem) => (a.invoice_status === "mes" ? monthByKey.get(monthOf(a))?.invoice_number ?? null : a.invoice_number);
 
-  // Meses que já passaram e ainda não foram fechados (o mais antigo primeiro), fora dos filtros
-  const toClose = useMemo(() => {
-    const map = new Map<string, InvoiceItem[]>();
-    for (const a of rows) {
-      const m = monthOf(a);
-      if (a.invoice_status || m >= currentMonth || closed.has(m)) continue;
-      map.set(m, [...(map.get(m) ?? []), a]);
-    }
-    return [...map.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([month, list]) => ({ month, rows: list }));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, months, currentMonth]);
-  const closingRows = toClose.find((c) => c.month === closing)?.rows ?? [];
 
-  // Ao carregar: já marca quem tem CPF
+  // Ao carregar: já marca todas (sem CPF vai no nome da TSpa)
   useEffect(() => {
     if (!data.data) return;
-    setSelected(new Set(data.data.rows.filter((a) => !a.invoice_status && a.clients?.cpf).map((a) => a.key)));
+    setSelected(new Set(data.data.rows.filter((a) => !a.invoice_status).map((a) => a.key)));
   }, [data.data]);
 
   // Filtros mudaram: volta para a primeira página
@@ -526,8 +487,8 @@ export default function Notas() {
     return true;
   });
 
-  // A pedir: mês atual e quem ficou fora de um mês já fechado
-  const toRequest = filtered.filter((a) => !a.invoice_status && (monthOf(a) >= currentMonth || closed.has(monthOf(a))));
+  // A pedir: tudo que ainda não tem nota (quem não tem CPF sai no nome da TSpa)
+  const toRequest = filtered.filter((a) => !a.invoice_status);
   const requested = filtered.filter((a) => a.invoice_status === "pedida").reverse();
   const issued = filtered.filter((a) => a.invoice_status === "emitida").reverse();
   const everything = [...filtered].reverse();
@@ -571,7 +532,7 @@ export default function Notas() {
   // Para o contador: o número dele ou, se preferir, escolher a conversa na hora (grupo)
   const accountant = settings.accountant_pick_chat ? null : settings.accountant_whatsapp;
   const accountantReady = settings.accountant_pick_chat || !!settings.accountant_whatsapp;
-  const message = accountantMessage(chosen.map((a) => ({ line: invoiceLine(a), amount: a.amount })));
+  const message = accountantMessage(chosen.map((a) => ({ line: invoiceLine(a, settings.month_invoice_name), amount: a.amount })));
   const customized = kind !== "todos" || extra !== "todas";
 
   function toggle(id: string) {
@@ -656,22 +617,6 @@ export default function Notas() {
       </a>
     );
 
-  const closeBanners = toClose.map((c) => (
-    <div key={c.month} className="rounded-2xl bg-forest px-4 py-3.5 text-white">
-      <p className="text-[0.68rem] uppercase tracking-[0.2em] text-[#C9C1B4]">Fechamento</p>
-      <p className="mt-1 text-sm leading-snug">
-        <strong className="font-medium">{monthLabel(c.month)}</strong> tem {countLabel(c.rows)} sem nota
-        individual, somando <strong className="font-medium">{brl(c.rows.reduce((s, a) => s + a.amount, 0))}</strong>.
-      </p>
-      <button
-        type="button"
-        onClick={() => setClosing(c.month)}
-        className="mt-2.5 inline-flex h-9 items-center gap-1.5 rounded-full bg-[#C9C1B4] px-3.5 text-sm font-medium text-forest hover:bg-[#d6cfc4]"
-      >
-        <CalendarCheck className="h-4 w-4" /> Fechar {monthName(c.month)}
-      </button>
-    </div>
-  ));
 
   const pagination = listRows.length > pageSize || pageSize !== 20 ? (
     <Pagination
@@ -802,7 +747,6 @@ export default function Notas() {
               {data.data.cancelled.length > 0 && (
                 <CancelledInvoices list={data.data.cancelled} accountant={accountant} accountantReady={accountantReady} onDone={data.reload} />
               )}
-              {closeBanners.length > 0 && <div className="space-y-3 lg:hidden">{closeBanners}</div>}
               <div>
                 <div>
                   <Segmented
@@ -839,7 +783,8 @@ export default function Notas() {
                   {pageRows.map((a) => {
                     const on = selected.has(a.key);
                     const noCpf = !a.clients?.cpf;
-                    const noAddress = a.clients ? !hasFullAddress(a.clients) : true;
+                    // Sem CPF a nota sai no nome da TSpa: o endereço dela não faz falta
+                    const noAddress = !noCpf && (a.clients ? !hasFullAddress(a.clients) : true);
                     return (
                       <li key={a.key} className="px-3.5 py-3">
                         <div className="flex items-start gap-3">
@@ -897,7 +842,7 @@ export default function Notas() {
                               </div>
                             ) : (
                               <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                                <span className="text-ochre">Sem CPF</span>
+                                <span className="text-ochre">Sem CPF · sai no nome de {settings.month_invoice_name}</span>
                                 <button
                                   type="button"
                                   className="font-medium text-primary hover:underline"
@@ -944,7 +889,6 @@ export default function Notas() {
             </section>
 
             <aside className="space-y-4 lg:sticky lg:top-6">
-              {closeBanners.length > 0 && <div className="hidden space-y-3 lg:block">{closeBanners}</div>}
               <MonthTable rows={byMonth} />
               <AccountantCard since={since} accountant={accountant} pickChat={settings.accountant_pick_chat} company={settings.month_invoice_name} onEdit={() => setSettingsOpen(true)} />
               <Button variant="outline" className="w-full md:hidden" onClick={download}>
@@ -973,15 +917,6 @@ export default function Notas() {
         onSaved={refreshSettings}
       />
 
-      <CloseMonthSheet
-        month={closing}
-        rows={closingRows}
-        company={settings.month_invoice_name}
-        accountant={accountant}
-        accountantReady={accountantReady}
-        onClose={() => setClosing(null)}
-        onClosed={data.reload}
-      />
       <MonthIssueSheet
         month={issuingMonth}
         onClose={() => setIssuingMonth(null)}
@@ -1287,148 +1222,6 @@ function MonthList({ months, onOpen }: { months: InvoiceMonth[]; onOpen: (m: Inv
         </li>
       ))}
     </ul>
-  );
-}
-
-/** Fechar o mês: conferir quem entra e mandar ao contador */
-function CloseMonthSheet({
-  month,
-  rows,
-  company,
-  accountant,
-  accountantReady,
-  onClose,
-  onClosed,
-}: {
-  month: string | null;
-  rows: InvoiceItem[];
-  company: string;
-  accountant: string | null;
-  accountantReady: boolean;
-  onClose: () => void;
-  onClosed: () => Promise<void>;
-}) {
-  const toast = useToast();
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!month) return;
-    setSelected(new Set(rows.map((a) => a.key)));
-    setError(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [month]);
-
-  const chosen = rows.filter((a) => selected.has(a.key));
-  const total = chosen.reduce((s, a) => s + a.amount, 0);
-  const message = month ? monthInvoiceMessage(month, company, chosen.map((a) => ({ service: a.title, price: a.amount }))) : "";
-
-  function toggle(id: string) {
-    setSelected((cur) => {
-      const next = new Set(cur);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
-
-  async function closeMonth() {
-    if (!month || !chosen.length) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await run(
-        supabase.rpc("close_invoice_month", {
-          p_month: month,
-          p_ids: chosen.filter((a) => a.table === "appointments").map((a) => a.id),
-          p_gift_ids: chosen.filter((a) => a.table === "gift_cards").map((a) => a.id),
-          p_package_ids: chosen.filter((a) => a.table === "client_packages").map((a) => a.id),
-          p_deposit_ids: chosen.filter((a) => a.table === "appointment_deposits").map((a) => a.id),
-        }),
-      );
-      toast(`${cap(monthName(month))} fechado. A nota do mês está em “Pedidas”.`);
-      await onClosed();
-      onClose();
-    } catch (err) {
-      setError(friendlyError(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Sheet
-      open={month !== null}
-      onClose={onClose}
-      title={month ? `Fechar ${monthName(month)}` : "Fechar o mês"}
-      footer={
-        !accountantReady || !chosen.length ? (
-          <Button className="w-full" disabled>
-            <Send className="h-4 w-4" /> {!accountantReady ? "Falta o WhatsApp do contador" : "Escolha os atendimentos"}
-          </Button>
-        ) : (
-          <a
-            href={waLink(accountant, message)}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={closeMonth}
-            aria-disabled={busy}
-            className={cx(
-              "flex h-11 w-full items-center justify-center gap-2 rounded-full bg-primary text-sm font-medium text-primary-foreground hover:bg-primary/90",
-              busy && "pointer-events-none opacity-60",
-            )}
-          >
-            <Send className="h-4 w-4" /> Enviar ao contador
-          </a>
-        )
-      }
-    >
-      {month && (
-        <div className="space-y-4">
-          <p className="text-sm text-muted-foreground">
-            Nota única no nome de <strong className="font-medium text-foreground">{company}</strong>, com os serviços e os valores. Desmarque quem ainda vai mandar o
-            CPF: fica em “A pedir” para a nota individual.
-          </p>
-          <ul className="divide-y divide-border/70 rounded-2xl border border-border/80">
-            {rows.map((a) => {
-              const on = selected.has(a.key);
-              return (
-                <li key={a.key}>
-                  <button type="button" onClick={() => toggle(a.key)} role="checkbox" aria-checked={on} className="flex w-full items-start gap-3 px-3.5 py-3 text-left">
-                    <span
-                      className={cx(
-                        "mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-md border-[1.5px]",
-                        on ? "border-primary bg-primary text-primary-foreground" : "border-sand bg-card",
-                      )}
-                    >
-                      {on && <Check className="h-3.5 w-3.5" strokeWidth={3} />}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium">
-                        {a.clients?.name ?? "Cliente"}
-                        <KindTag kind={a.kind} />
-                      </span>
-                      <span className="block text-sm text-muted-foreground">
-                        {a.title} · {a.serviceDate ? "pago " : ""}{fmt(a.date, "dd/MM")}
-                      </span>
-                      <ItemDetails item={a} />
-                      {!on && <span className="block text-xs text-ochre">Fica de fora: espera a nota individual</span>}
-                    </span>
-                    <span className="shrink-0 tabular-nums">{brl(a.amount)}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-          <div className="flex items-baseline justify-between border-t border-dashed border-border pt-3 text-sm">
-            <span>{countLabel(chosen)}</span>
-            <span className="font-semibold tabular-nums">{brl(total)}</span>
-          </div>
-          {error && <p className="rounded-xl bg-danger/10 px-3.5 py-3 text-sm text-danger">{error}</p>}
-        </div>
-      )}
-    </Sheet>
   );
 }
 
@@ -1968,7 +1761,7 @@ function AccountantCard({
       <p className="mt-0.5 text-muted-foreground">
         {pickChat ? "Conversa escolhida na hora" : phone(accountant ?? "")} · desde {fmt(`${since}T00:00:00`, "dd/MM/yyyy")}
       </p>
-      <p className="text-muted-foreground">Nota do mês em nome de {company}</p>
+      <p className="text-muted-foreground">Sem CPF: nota em nome de {company}</p>
       <button type="button" onClick={onEdit} className="mt-2 font-medium text-primary underline-offset-2 hover:underline">
         Alterar ajustes
       </button>
@@ -2018,7 +1811,7 @@ function InvoiceSettingsSheet({
   async function save() {
     if (!pick && whats && !isValidBrPhone(whats)) return setError("Confira o WhatsApp: DDD + celular, como (83) 99999-0000.");
     if (!from) return setError("Escolha a data.");
-    if (name.trim().length < 2) return setError("Digite o nome que vai na nota do mês.");
+    if (name.trim().length < 2) return setError("Digite o nome que vai na nota de quem não tem CPF.");
     setSaving(true);
     setError(null);
     try {
@@ -2108,7 +1901,7 @@ function InvoiceSettingsSheet({
         <Field label="Acompanhar desde" hint="Atendimentos antes dessa data não entram em “A pedir” (as notas antigas já foram pedidas do jeito de antes).">
           <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
         </Field>
-        <Field label="Nome na nota do mês" hint="Em nome de quem sai a nota com os atendimentos sem nota individual.">
+        <Field label="Nome na nota de quem não tem CPF" hint="Quando a cliente não manda o CPF, a nota sai em nome de quem está aqui.">
           <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} />
         </Field>
         {error && <p className="rounded-xl bg-danger/10 px-3.5 py-3 text-sm text-danger">{error}</p>}

@@ -1,4 +1,5 @@
-import { ArrowUpRight, Clock } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ArrowRight, ArrowUpRight, Clock } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   brl,
@@ -41,43 +42,113 @@ const categories = [
   },
 ];
 
+/**
+ * Cartão do serviço. No celular segue a bio (bio.tspa.com.br): cartão em pé, foto alta e
+ * nome/frase numa faixa escura. A partir do tablet volta ao cartão aberto, em colunas.
+ */
 function SessionCard({ session }: { session: Session }) {
   return (
-    <article className="flex h-full flex-col" data-testid={`card-service-${session.id}`}>
+    <article
+      className="flex h-full flex-col overflow-hidden rounded-[1.4rem] bg-forest text-white shadow-[0_10px_28px_-12px_rgba(60,50,30,0.45)] sm:overflow-visible sm:rounded-none sm:bg-transparent sm:text-foreground sm:shadow-none"
+      data-testid={`card-service-${session.id}`}
+    >
       <PhotoCarousel
         images={session.images}
         label={session.name}
-        className="aspect-[4/5] rounded-[1.25rem] sm:aspect-[4/4.4]"
+        className="aspect-[5/4.6] sm:aspect-[4/4.4] sm:rounded-[1.25rem]"
       >
-        <span className="absolute left-4 top-4 inline-flex items-center gap-1.5 rounded-full bg-background/90 px-3 py-1 text-xs font-medium text-foreground backdrop-blur">
+        <span className="absolute left-3 top-3 inline-flex items-center gap-1.5 rounded-lg bg-background/95 px-2.5 py-1 text-xs font-medium text-foreground backdrop-blur sm:left-4 sm:top-4 sm:rounded-full sm:px-3">
           <Clock className="h-3.5 w-3.5" aria-hidden="true" />
           {session.duration}
           <span aria-hidden="true">·</span>
           <strong className="font-semibold">{brl(session.price)}</strong>
         </span>
-        {session.isNew && (
-          <span className="absolute right-4 top-4 rounded-full bg-primary px-3 py-1 text-[0.65rem] font-medium uppercase tracking-[0.16em] text-primary-foreground">
+        {session.isNew ? (
+          <span className="absolute right-3 top-3 rounded-full bg-primary px-3 py-1 text-[0.65rem] font-medium uppercase tracking-[0.16em] text-primary-foreground sm:right-4 sm:top-4">
             Novidade
           </span>
+        ) : (
+          <a
+            href={agendarUrl(session.name)}
+            aria-label={`Agendar ${session.name}`}
+            className="absolute right-3 top-3 grid h-8 w-8 place-items-center rounded-[10px] bg-background/95 text-forest sm:hidden"
+          >
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </a>
         )}
       </PhotoCarousel>
 
-      <div className="flex flex-1 flex-col pt-6">
-        <p className="text-[0.7rem] font-medium uppercase tracking-[0.22em] text-taupe">{session.characteristic}</p>
-        <h3 className="mt-2 font-serif text-[1.75rem] leading-tight text-foreground">{session.name}</h3>
-        <p className="mt-3 text-[0.95rem] leading-relaxed text-muted-foreground">{session.phrase}</p>
+      <div className="flex flex-1 flex-col px-4 pb-5 pt-4 sm:px-0 sm:pb-0 sm:pt-6">
+        <p className="text-[0.65rem] font-medium uppercase tracking-[0.22em] text-sand sm:text-[0.7rem] sm:text-taupe">{session.characteristic}</p>
+        <h3 className="mt-1.5 font-serif text-[1.6rem] leading-tight sm:mt-2 sm:text-[1.75rem] sm:text-foreground">{session.name}</h3>
+        <p className="mt-2 text-[0.9rem] leading-relaxed text-sand sm:mt-3 sm:text-[0.95rem] sm:text-muted-foreground">{session.phrase}</p>
         {session.addOnPrice && (
-          <p className="mt-3 text-sm font-medium text-primary">+ {brl(session.addOnPrice)} junto de outro cuidado</p>
+          <p className="mt-3 text-sm font-medium text-white sm:text-primary">+ {brl(session.addOnPrice)} junto de outro cuidado</p>
         )}
         <a
           href={agendarUrl(session.name)}
-          className="mt-auto inline-flex items-center gap-1.5 self-start border-b border-primary/30 pb-1 pt-5 text-sm font-medium text-primary transition hover:border-primary"
+          className="mt-auto inline-flex items-center gap-1.5 self-start border-b border-white/35 pb-1 pt-4 text-sm font-medium text-white transition hover:border-white sm:border-primary/30 sm:pt-5 sm:text-primary sm:hover:border-primary"
         >
           Agendar este cuidado
           <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
         </a>
       </div>
     </article>
+  );
+}
+
+/**
+ * Serviços de uma aba. No celular: cartões lado a lado, passando com o dedo, e pontinhos
+ * mostrando em qual está. A partir do tablet: grade em colunas.
+ */
+function SessionRail({ sessions }: { sessions: Session[] }) {
+  const rail = useRef<HTMLDivElement>(null);
+  const [active, setActive] = useState(0);
+  const many = sessions.length > 1;
+
+  useEffect(() => {
+    const el = rail.current;
+    if (!el || !many) return;
+    const onScroll = () => {
+      const cards = Array.from(el.children) as HTMLElement[];
+      const step = cards[1].offsetLeft - cards[0].offsetLeft || 1;
+      const atEnd = el.scrollLeft + el.clientWidth >= el.scrollWidth - 4;
+      setActive(atEnd ? cards.length - 1 : Math.round(el.scrollLeft / step));
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
+  }, [many]);
+
+  const grid =
+    sessions.length === 1
+      ? "sm:mx-auto sm:max-w-sm"
+      : sessions.length === 2
+        ? "sm:mx-auto sm:max-w-4xl sm:grid-cols-2"
+        : "sm:grid-cols-2 lg:grid-cols-3";
+
+  return (
+    <div className="mt-10 sm:mt-12">
+      <div
+        ref={rail}
+        className={`no-scrollbar -mx-5 flex snap-x snap-mandatory gap-3 overflow-x-auto scroll-px-5 px-5 pb-2 sm:mx-0 sm:grid sm:gap-x-8 sm:gap-y-14 sm:overflow-visible sm:px-0 sm:pb-0 ${grid}`}
+      >
+        {sessions.map((session) => (
+          <div key={session.id} className={`shrink-0 snap-start sm:shrink ${many ? "basis-[82%]" : "basis-full"}`}>
+            <SessionCard session={session} />
+          </div>
+        ))}
+      </div>
+      {many && (
+        <div className="mt-4 flex justify-center gap-1.5 sm:hidden" aria-hidden="true">
+          {sessions.map((session, index) => (
+            <i
+              key={session.id}
+              className={`h-1.5 rounded-full transition-all ${index === active ? "w-5 bg-primary" : "w-1.5 bg-sand"}`}
+            />
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -124,19 +195,7 @@ export default function ServicesSection() {
               <p className="mx-auto max-w-xl text-center font-serif text-xl italic text-foreground/80 md:text-2xl">
                 {category.intro}
               </p>
-              <div
-                className={`mt-12 grid gap-x-8 gap-y-14 ${
-                  category.sessions.length === 1
-                    ? "mx-auto max-w-sm"
-                    : category.sessions.length === 2
-                      ? "mx-auto max-w-4xl sm:grid-cols-2"
-                      : "sm:grid-cols-2 lg:grid-cols-3"
-                }`}
-              >
-                {category.sessions.map((session) => (
-                  <SessionCard key={session.id} session={session} />
-                ))}
-              </div>
+              <SessionRail sessions={category.sessions} />
             </TabsContent>
           ))}
         </Tabs>
