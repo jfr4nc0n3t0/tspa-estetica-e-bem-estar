@@ -6,14 +6,17 @@ import { useSchedule } from "../components/ScheduleProvider";
 import { useToast } from "../components/Toast";
 import { Button, Card, Empty, ErrorBox, Segmented, Spinner, cx } from "../components/ui";
 import { birthdayToday, daysAgo, expiryNote, expiryText } from "../lib/clients";
+import { useAppData } from "../lib/appData";
 import { friendlyError } from "../lib/errors";
 import { brl, cap, fmt, formatAddress, maskCpf, phone, plural, toDateInput } from "../lib/format";
 import { pendingGiftFor } from "../lib/giftCards";
 import { useLoad } from "../lib/hooks";
 import { INVOICE_FILE_COLS, openInvoiceFile } from "../lib/invoiceFiles";
+import { OPEN_STATUSES } from "../lib/pending";
 import { run, supabase } from "../lib/supabase";
 import { GIFT_STATE_LABEL, PACKAGE_STATE_LABEL, PRESSURE_LABEL, STATUS_LABEL, type Appointment, type ClientRow, type GiftCardUsage, type InvoiceFile, type PackageUsage } from "../lib/types";
 import { birthdayMessage, clientMessage, giftCardMessage, reviewMessage, waLink } from "../lib/whatsapp";
+import { AppointmentSheet } from "./AppointmentSheet";
 import { ClientFormSheet, type ClientSection } from "./ClientFormSheet";
 import { GiftCardSheet } from "./GiftCardSheet";
 import { GiftDetailsSheet } from "./GiftDetailsSheet";
@@ -83,12 +86,14 @@ function ClientDetails({ client, reload, openGifts, paid, onChanged, onDeleted, 
   const toast = useToast();
   const confirm = useConfirm();
   const schedule = useSchedule();
+  const { refreshPending } = useAppData();
   const [tab, setTab] = useState<"visitas" | "compras">("visitas");
   const [allVisits, setAllVisits] = useState(false);
   const [editing, setEditing] = useState<ClientSection | null>(null);
   const [editingPackage, setEditingPackage] = useState<PackageUsage | "new" | null>(null);
   const [openGift, setOpenGift] = useState<GiftCardUsage | "new" | null>(null);
   const [prepaying, setPrepaying] = useState(false);
+  const [openAppointment, setOpenAppointment] = useState<Appointment | null>(null);
 
   const visits = useLoad(
     async () =>
@@ -151,7 +156,7 @@ function ClientDetails({ client, reload, openGifts, paid, onChanged, onDeleted, 
   const gift = pendingGiftFor(openGifts ?? [], client, toDateInput(new Date()));
   // Pacotes e créditos com saldo (o vale acima não se repete)
   const unused = (paid ?? []).filter((i) => i.clientId === client.id && i.giftId !== gift?.id);
-  const nextService = client.next_visit ? history?.find((a) => a.starts_at === client.next_visit)?.service_name : undefined;
+  const nextAppointment = client.next_visit ? history?.find((a) => a.starts_at === client.next_visit && OPEN_STATUSES.includes(a.status)) : undefined;
   const address = formatAddress(client);
   const extras = [
     client.visits > 0 && `Ticket médio ${brl(client.avg_ticket)}`,
@@ -250,7 +255,15 @@ function ClientDetails({ client, reload, openGifts, paid, onChanged, onDeleted, 
               </Notice>
             )}
             {Number(client.to_receive) > 0 && <Notice icon={Wallet} tone="danger" title={`A receber ${brl(client.to_receive)}`} detail="Atendimento concluído sem pagamento" />}
-            {client.next_visit && <Notice icon={CalendarClock} title={`Próximo horário: ${fmt(client.next_visit, "dd/MM 'às' HH:mm")}`} detail={nextService} />}
+            {client.next_visit && (
+              <Notice icon={CalendarClock} title={`Próximo horário: ${fmt(client.next_visit, "dd/MM 'às' HH:mm")}`} detail={nextAppointment?.service_name}>
+                {nextAppointment && (
+                  <button type="button" onClick={() => setOpenAppointment(nextAppointment)} className={NOTICE_ACTION}>
+                    Abrir agendamento
+                  </button>
+                )}
+              </Notice>
+            )}
             {gift && (
               <Notice
                 icon={Gift}
@@ -373,6 +386,15 @@ function ClientDetails({ client, reload, openGifts, paid, onChanged, onDeleted, 
         </div>
       </div>
 
+      <AppointmentSheet
+        open={openAppointment !== null}
+        onClose={() => setOpenAppointment(null)}
+        onSaved={() => {
+          refresh();
+          refreshPending().catch(() => {});
+        }}
+        appointment={openAppointment}
+      />
       <ClientFormSheet client={client} section={editing} onClose={() => setEditing(null)} onSaved={refresh} onOpenOther={onOpenOther} />
       <PackageSheet
         open={editingPackage !== null}
