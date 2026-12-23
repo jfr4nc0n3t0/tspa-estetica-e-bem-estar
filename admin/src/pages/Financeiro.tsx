@@ -348,9 +348,12 @@ export default function Financeiro() {
               </div>
               {paidOut < totalOut && <p className="mt-0.5 text-xs text-muted-foreground">{paidOut > 0 ? `${brl(totalOut - paidOut)} ainda a pagar` : "nada pago ainda"}</p>}
               <div className="mt-3 flex items-baseline justify-between gap-3 border-t border-border/70 pt-3">
-                <p className="text-muted-foreground">{periodOver ? "Entrou" : "Já entrou"} menos despesas</p>
+                <p className="text-muted-foreground">{!periodOver ? "Resultado parcial" : view === "mes" ? "Resultado do mês" : "Resultado do ano"}</p>
                 <p className={cx("text-base font-medium tabular-nums", result >= 0 ? "text-primary" : "text-danger")}>{brl(result)}</p>
               </div>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {periodOver ? "Entrou" : "Já entrou"} menos todas as despesas {view === "mes" ? "do mês" : "do ano"}{paidOut < totalOut ? ", pagas ou não" : ""}
+              </p>
               {projected.length > 0 && (
                 <p className="mt-3 flex items-center gap-1.5 border-t border-border/70 pt-3 text-xs text-muted-foreground">
                   <Repeat className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
