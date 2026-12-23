@@ -21,7 +21,7 @@ import { useLoad } from "../lib/hooks";
 import { isPending, useNowTs } from "../lib/pending";
 import { gridEnd, slotTimes, SLOT_MINUTES } from "../lib/slots";
 import { run, supabase } from "../lib/supabase";
-import { ACTIVE_STATUSES, STATUS_LABEL, depositOf, type Appointment, type Settings, type Status } from "../lib/types";
+import { ACTIVE_STATUSES, STATUS_LABEL, depositOf, packageCovered, type Appointment, type Settings, type Status } from "../lib/types";
 import { AppointmentSheet, type AppointmentDefaults } from "./AppointmentSheet";
 import { PendingSheet } from "./PendingSheet";
 import { expiringSoon, loadPaidUnscheduled } from "./Pagos";
@@ -132,7 +132,7 @@ export default function Agenda() {
   const expected = active.reduce((sum, a) => sum + Number(a.price), 0);
   // Parte que já entrou no caixa antes (venda do vale ou do pacote, sinal): não é dinheiro a receber
   const prepaid = active.reduce(
-    (sum, a) => sum + (a.package_id ? Number(a.price) : Math.min(Number(a.gift_amount ?? 0) + depositOf(a), Number(a.price))),
+    (sum, a) => sum + Math.min(packageCovered(a) + Number(a.gift_amount ?? 0) + depositOf(a), Number(a.price)),
     0,
   );
 

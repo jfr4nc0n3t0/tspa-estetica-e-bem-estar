@@ -130,6 +130,8 @@ export type Appointment = {
   paid: boolean;
   paid_at: string | null; // "2026-11-27": dia em que o pagamento foi feito
   package_id: string | null; // sessão de um pacote (já pago na venda)
+  /** Quanto do valor sai do pacote. Vazio: ele cobre tudo; com outros serviços juntos, só a sessão dele */
+  package_amount?: number | null;
   gift_card_id: string | null; // pago (todo ou em parte) com um vale-presente
   gift_amount: number; // quanto do valor saiu do vale
   /** Nota fiscal: vazio = a pedir; pedida ao contador; emitida (com número) */
@@ -333,9 +335,13 @@ export function depositOf(a: object) {
   return row ? Number(row.amount) : 0;
 }
 
-/** Quanto do atendimento ainda é pago fora do vale-presente e do sinal (o que entra no caixa) */
-export const amountDue = (a: Pick<Appointment, "price" | "gift_amount"> & { deposit?: number }) =>
-  Math.max(0, Number(a.price) - Number(a.gift_amount ?? 0) - Number(a.deposit ?? 0));
+/** Quanto do atendimento já foi pago na venda do pacote */
+export const packageCovered = (a: Pick<Appointment, "price" | "package_id" | "package_amount">) =>
+  a.package_id ? Math.min(Number(a.package_amount ?? a.price), Number(a.price)) : 0;
+
+/** Quanto do atendimento ainda é pago fora do vale-presente, do pacote e do sinal (o que entra no caixa) */
+export const amountDue = (a: Pick<Appointment, "price" | "gift_amount" | "package_id" | "package_amount"> & { deposit?: number }) =>
+  Math.max(0, Number(a.price) - Number(a.gift_amount ?? 0) - packageCovered(a) - Number(a.deposit ?? 0));
 
 export const APPOINTMENT_PAYMENT_LABEL: Record<AppointmentPayment, string> = { ...PAYMENT_LABEL, vale: "Vale-presente" };
 

@@ -425,7 +425,7 @@ export default function Clientes() {
                 <RowActions
                   client={c}
                   birthday={situation?.birthday ?? false}
-                  onSchedule={() => schedule({ clientId: c.id, giftId: situation?.giftId }, reloadAll)}
+                  onSchedule={() => schedule({ clientId: c.id, giftId: situation?.giftId, packageId: situation?.packageId }, reloadAll)}
                 />
               );
             }}
@@ -476,7 +476,7 @@ function Avatar({ name }: { name: string }) {
   );
 }
 
-type Situation = { label: string; detail?: string; tone: "primary" | "ochre" | "danger" | "muted"; giftId?: string; birthday?: boolean };
+type Situation = { label: string; detail?: string; tone: "primary" | "ochre" | "danger" | "muted"; giftId?: string; packageId?: string; birthday?: boolean };
 
 /** O aviso mais importante da cliente (um só). null: vales e pacotes ainda carregando */
 function clientSituation(c: ClientRow, gifts: GiftCardUsage[] | null | undefined, paid: PaidItem[] | null | undefined): Situation | null {
@@ -490,7 +490,7 @@ function clientSituation(c: ClientRow, gifts: GiftCardUsage[] | null | undefined
   }
   const item = paid?.find((i) => i.clientId === c.id);
   if (item) {
-    return { label: item.giftId ? "Crédito a usar" : "Pacote a usar", detail: expiryNote(item.expiresAt) ?? item.title, tone: "ochre", giftId: item.giftId ?? undefined };
+    return { label: item.giftId ? "Crédito a usar" : "Pacote a usar", detail: expiryNote(item.expiresAt) ?? item.title, tone: "ochre", giftId: item.giftId ?? undefined, packageId: item.packageId ?? undefined };
   }
   if (birthdayThisMonth(c.birthday)) return { label: "Aniversário no mês", detail: `dia ${fmt(c.birthday!, "dd/MM")}`, tone: "primary", birthday: true };
   if (isLapsed(c)) return { label: "Sumida", tone: "ochre" };

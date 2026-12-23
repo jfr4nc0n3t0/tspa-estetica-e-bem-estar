@@ -116,7 +116,7 @@ function ClientDetails({ client, reload, openGifts, paid, onChanged, onDeleted, 
     onChanged();
   }
 
-  const scheduleClient = (giftId?: string) => schedule({ clientId: client.id, giftId }, refresh);
+  const scheduleClient = (giftId?: string, packageId?: string) => schedule({ clientId: client.id, giftId, packageId }, refresh);
 
   /** Avaliação no Google: registra que pedimos (ao abrir o WhatsApp) ou que ela avaliou */
   async function markReview(field: "review_asked_at" | "reviewed_at", value: string | null) {
@@ -274,7 +274,11 @@ function ClientDetails({ client, reload, openGifts, paid, onChanged, onDeleted, 
                 tone="ochre"
                 title={i.giftId ? `Tem um crédito de ${brl(i.value)}` : "Tem pacote para usar"}
                 detail={`${i.title} · ${expiryText(i.expiresAt)}`}
-              />
+              >
+                <button type="button" onClick={() => scheduleClient(i.giftId ?? undefined, i.packageId ?? undefined)} className={NOTICE_ACTION}>
+                  Agendar com ele
+                </button>
+              </Notice>
             ))}
           </div>
 

@@ -1,5 +1,5 @@
 import { nameKey } from "./format";
-import type { GiftCardUsage, Service } from "./types";
+import { comboPrices, type GiftCardUsage, type Service } from "./types";
 
 /** Descrição do vale (e do crédito) que é só um valor, sem cuidados */
 export const FREE_VALUE = "Valor livre";
@@ -50,11 +50,33 @@ export function formatServiceCounts(ids: string[], services: Service[], sep = " 
     .join(sep);
 }
 
-/** Vale em aberto que ainda tem cuidado sem atendimento (vale de valor: nenhum atendimento ainda) */
+/**
+ * Crédito de cuidados já pagos: o que foi pago por eles, mesmo que o preço de hoje seja outro
+ * (promoção, reajuste). Usando só uma parte, divide o saldo na proporção dos preços.
+ * Devolve o valor do atendimento (cuidados pagos + os outros) e quanto sai do crédito.
+ * null: crédito de valor, ou nenhum dos cuidados escolhidos está nele (aí desconta como dinheiro).
+ */
+export function creditPlan(g: GiftCardUsage, balance: number, chosen: Service[], services: Service[]) {
+  const left = g.kind === "credito" ? giftRemainingIds(g) : null;
+  if (!left) return null;
+  const covered = chosen.filter((s) => left.includes(s.id));
+  if (!covered.length) return null;
+  const kinds = [...new Set(left)].map((id) => services.find((s) => s.id === id)).filter((s): s is Service => Boolean(s));
+  const prices = comboPrices(kinds);
+  const priceOf = (id: string) => prices[kinds.findIndex((s) => s.id === id)] ?? 0;
+  const all = left.reduce((sum, id) => sum + priceOf(id), 0);
+  const now = covered.reduce((sum, s) => sum + priceOf(s.id), 0);
+  const amount = covered.length === left.length || all <= 0 ? balance : Math.round((balance * now * 100) / all) / 100;
+  const chosenPrices = comboPrices(chosen);
+  const extras = chosen.reduce((sum, s, i) => (left.includes(s.id) ? sum : sum + chosenPrices[i]), 0);
+  return { price: Math.round((amount + extras) * 100) / 100, amount };
+}
+
+/** Vale em aberto que ainda tem cuidado sem atendimento (vale de valor: nenhum atendimento ainda; crédito: enquanto tiver saldo) */
 export function giftUnscheduled(g: GiftCardUsage) {
   if (g.state !== "ativo" || Number(g.balance) <= 0) return false;
   const left = giftRemainingIds(g);
-  return left ? left.length > 0 : Number(g.sessions ?? 0) === 0;
+  return left ? left.length > 0 : g.kind === "credito" || Number(g.sessions ?? 0) === 0;
 }
 
 /** Cliente que vai usar o vale: a presenteada, ou quem comprou para si (sem presenteada). Para distribuir: ninguém. */

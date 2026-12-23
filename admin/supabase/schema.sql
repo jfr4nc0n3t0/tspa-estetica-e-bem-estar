@@ -275,6 +275,11 @@ create index if not exists client_packages_client_idx on public.client_packages 
 
 alter table public.appointments add column if not exists package_id uuid references public.client_packages (id) on delete set null;
 create index if not exists appointments_package_idx on public.appointments (package_id);
+-- Quanto do atendimento sai do pacote. Vazio: o pacote cobre tudo (só o serviço dele).
+-- Com outros serviços juntos, cobre a sessão e o resto é cobrado à parte.
+alter table public.appointments add column if not exists package_amount numeric(10,2);
+alter table public.appointments drop constraint if exists appointments_package_amount;
+alter table public.appointments add constraint appointments_package_amount check (package_amount is null or package_amount >= 0);
 
 -- A venda do pacote vira uma entrada no Financeiro (some se o pacote for excluído)
 alter table public.transactions add column if not exists package_id uuid unique references public.client_packages (id) on delete cascade;
@@ -634,8 +639,11 @@ as $$
 declare
   today date := (now() at time zone 'America/Sao_Paulo')::date;
 begin
+  if new.package_id is null then
+    new.package_amount := null;
+  end if;
   -- Sessão de pacote: já paga na venda do pacote
-  if new.package_id is not null then
+  if new.package_id is not null and coalesce(new.package_amount, new.price) >= new.price then
     new.paid := true;
     new.payment_method := 'pacote';
     select paid_at into new.paid_at from public.client_packages where id = new.package_id;
@@ -648,8 +656,8 @@ begin
     select paid_at into new.paid_at from public.gift_cards where id = new.gift_card_id;
     return new;
   end if;
-  -- Tirou o vale (ou ele não cobre tudo): a diferença ainda precisa ser recebida
-  if new.payment_method = 'vale' then
+  -- Tirou o vale (ou ele, ou o pacote, não cobre tudo): a diferença ainda precisa ser recebida
+  if new.payment_method = 'vale' or (new.package_id is not null and new.payment_method = 'pacote') then
     new.payment_method := null;
     new.paid := false;
   end if;
@@ -1088,7 +1096,7 @@ left join lateral (
   select
     count(*) filter (where a.status = 'concluido') as visits,
     sum(a.price) filter (where a.status = 'concluido') as total_spent,
-    sum(a.price - a.gift_amount) filter (where a.status = 'concluido' and not a.paid) as to_receive,
+    sum(a.price - a.gift_amount - coalesce(a.package_amount, 0)) filter (where a.status = 'concluido' and not a.paid) as to_receive,
     count(*) filter (where a.status = 'faltou') as no_shows,
     min(a.starts_at) filter (where a.status = 'concluido') as first_visit,
     max(a.starts_at) filter (where a.status = 'concluido') as last_visit,
@@ -1675,7 +1683,7 @@ create trigger appointment_deposits_payment
   after insert or update or delete on public.appointment_deposits
   for each row execute function public.sync_deposit_payment();
 
--- Restante do atendimento (o que entra no caixa quando marca "pago"): preço − vale − sinal
+-- Restante do atendimento (o que entra no caixa quando marca "pago"): preço − vale − pacote − sinal
 create or replace function public.sync_appointment_payment()
 returns trigger
 language plpgsql
@@ -1684,9 +1692,10 @@ as $$
 declare
   client_name text;
   deposit numeric := coalesce((select d.amount from public.appointment_deposits d where d.appointment_id = new.id), 0);
-  due numeric := new.price - coalesce(new.gift_amount, 0) - deposit;
+  from_package numeric := case when new.package_id is null then 0 else coalesce(new.package_amount, new.price) end;
+  due numeric := new.price - coalesce(new.gift_amount, 0) - from_package - deposit;
 begin
-  if new.paid and new.status <> 'cancelado' and new.package_id is null and due > 0 then
+  if new.paid and new.status <> 'cancelado' and due > 0 then
     select name into client_name from public.clients where id = new.client_id;
     insert into public.transactions
       (kind, category, description, amount, date, payment_method, appointment_id, is_sample)
@@ -1695,6 +1704,7 @@ begin
        case when new.payment_method = 'pacote' then 'Pacotes' else 'Atendimentos' end,
        new.service_name || ' · ' || coalesce(client_name, 'Cliente')
          || case when new.gift_card_id is not null then ' (parte no vale)' else '' end
+         || case when new.package_id is not null then ' (parte no pacote)' else '' end
          || case when deposit > 0 then ' (restante)' else '' end,
        due, coalesce(new.paid_at, new.starts_at::date), new.payment_method, new.id, new.is_sample)
     on conflict (appointment_id) do update set
@@ -1710,7 +1720,7 @@ begin
 end;
 $$;
 
--- Valor da nota do atendimento: preço − vale − sinal (o sinal sai fora quando tem nota própria)
+-- Valor da nota do atendimento: preço − vale − pacote − sinal (o sinal sai fora quando tem nota própria)
 create or replace function public.appointment_invoice_due(p_id uuid)
 returns numeric
 language sql
@@ -1719,6 +1729,7 @@ set search_path = public
 as $$
   select greatest(
     a.price - least(coalesce(a.gift_amount, 0), a.price)
+      - case when a.package_id is null then 0 else coalesce(a.package_amount, a.price) end
       - coalesce((
           select d.amount from public.appointment_deposits d
            where d.appointment_id = a.id
@@ -1893,7 +1904,7 @@ begin
     into a_ids, a_total
   from public.appointments a
   where a.id = any (coalesce(p_ids, '{}'))
-    and a.paid and a.status <> 'cancelado' and a.package_id is null and a.invoice_status is null
+    and a.paid and a.status <> 'cancelado' and a.invoice_status is null
     and a.paid_at >= p_month and a.paid_at < v_end
     and public.appointment_invoice_due(a.id) > 0;
 

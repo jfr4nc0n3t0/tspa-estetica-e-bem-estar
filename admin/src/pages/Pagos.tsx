@@ -24,6 +24,7 @@ export type PaidItem = {
   paidAt: string;
   expiresAt: string | null;
   giftId: string | null; // crédito: abre o agendamento já usando
+  packageId: string | null; // sessões pagas: idem
   message: string;
 };
 
@@ -49,6 +50,7 @@ export async function loadPaidUnscheduled(): Promise<PaidItem[]> {
         paidAt: p.paid_at,
         expiresAt: p.expires_at,
         giftId: null,
+        packageId: p.id,
         message: p.expires_at ? packageExpiringMessage(name, p.service_name, p.available, p.expires_at) : clientMessage(name),
       };
     }),
@@ -72,6 +74,7 @@ export async function loadPaidUnscheduled(): Promise<PaidItem[]> {
         paidAt: g.paid_at,
         expiresAt: g.expires_at,
         giftId: g.id,
+        packageId: null,
         message: creditMessage(name, Number(g.balance), g.expires_at),
       };
     }),
@@ -129,7 +132,7 @@ export function PaidList({ items, onOpen, onReceive, onScheduled }: {
                   <p className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-sm">
                     <button
                       type="button"
-                      onClick={() => schedule({ clientId: i.clientId, giftId: i.giftId ?? undefined }, onScheduled)}
+                      onClick={() => schedule({ clientId: i.clientId, giftId: i.giftId ?? undefined, packageId: i.packageId ?? undefined }, onScheduled)}
                       className="font-medium text-primary underline-offset-2 hover:underline"
                     >
                       Agendar

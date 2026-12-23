@@ -34,6 +34,8 @@ import { run, supabase } from "../lib/supabase";
 import {
   APPOINTMENT_PAYMENT_LABEL,
   PAYMENT_LABEL,
+  amountDue,
+  packageCovered,
   type Appointment,
   type AppointmentDeposit,
   type Client,
@@ -68,7 +70,7 @@ type GiftRow = GiftCard & { buyer: ClientInfo | null; invoice_files: InvoiceFile
 type PackageRow = ClientPackage & { clients: ClientInfo | null; invoice_files: InvoiceFile | null };
 type DepositRow = AppointmentDeposit & {
   invoice_files: InvoiceFile | null;
-  appointments: (Pick<Appointment, "id" | "client_id" | "service_name" | "starts_at" | "status" | "price" | "gift_amount" | "paid" | "paid_at"> & { clients: ClientInfo | null }) | null;
+  appointments: (Pick<Appointment, "id" | "client_id" | "service_name" | "starts_at" | "status" | "price" | "gift_amount" | "package_id" | "package_amount" | "paid" | "paid_at"> & { clients: ClientInfo | null }) | null;
 };
 
 /** Tabela de onde vem cada item de nota */
@@ -91,6 +93,7 @@ export type InvoiceItem = {
   amount: number; // valor da nota
   price: number;
   giftAmount: number;
+  packageAmount?: number; // parte já paga no pacote (com nota na venda dele)
   giftCode: string | null;
   deposit: number; // sinal com nota própria, descontado do atendimento
   note: string | null; // linha extra ("restante R$ 245,00 a receber")
@@ -110,7 +113,7 @@ const FILE = `invoice_files(${INVOICE_FILE_COLS})`;
 const SELECT = `*, clients(${CLIENT_COLS}), gift_cards(code), ${FILE}, appointment_deposits(id, amount, paid_at, invoice_status, invoice_number)`;
 const GIFT_SELECT = `*, buyer:clients!gift_cards_buyer_id_fkey(${CLIENT_COLS}), ${FILE}`;
 const PACKAGE_SELECT = `*, clients(${CLIENT_COLS}), ${FILE}`;
-const DEPOSIT_SELECT = `*, ${FILE}, appointments(id, client_id, service_name, starts_at, status, price, gift_amount, paid, paid_at, clients(${CLIENT_COLS}))`;
+const DEPOSIT_SELECT = `*, ${FILE}, appointments(*, clients(${CLIENT_COLS}))`;
 
 const day = (d: string) => `${d.slice(0, 10)}T00:00:00`;
 
@@ -132,7 +135,8 @@ function fromAppointment(a: InvoiceRow, mode: Settings["deposit_invoice"]): Invo
   const giftAmount = a.gift_card_id ? Math.min(Number(a.gift_amount), price) : 0;
   const dep = Array.isArray(a.appointment_deposits) ? a.appointment_deposits[0] : a.appointment_deposits;
   const deposit = dep && depositSeparate(dep, mode) ? Number(dep.amount) : 0;
-  const diff = Math.max(0, price - giftAmount - deposit);
+  const packageAmount = a.package_amount != null ? packageCovered(a) : 0;
+  const diff = Math.max(0, price - giftAmount - packageAmount - deposit);
   const paidDay = a.paid_at ?? a.starts_at.slice(0, 10);
   return {
     key: a.id,
@@ -148,6 +152,7 @@ function fromAppointment(a: InvoiceRow, mode: Settings["deposit_invoice"]): Invo
     amount: diff > 0 || !a.invoice_status ? diff : price,
     price,
     giftAmount: diff > 0 ? giftAmount : 0,
+    packageAmount: diff > 0 ? packageAmount : 0,
     giftCode: a.gift_cards?.code ?? null,
     deposit,
     note:
@@ -170,7 +175,7 @@ function fromAppointment(a: InvoiceRow, mode: Settings["deposit_invoice"]): Invo
 function fromDeposit(d: DepositRow): InvoiceItem {
   const a = d.appointments;
   const amount = Number(d.amount);
-  const rest = a ? Math.max(0, Number(a.price) - Math.min(Number(a.gift_amount), Number(a.price)) - amount) : 0;
+  const rest = a ? amountDue({ ...a, deposit: amount }) : 0;
   return {
     key: `sinal:${d.id}`,
     kind: "sinal",
@@ -274,8 +279,8 @@ async function loadInvoiceItems(since: string, mode: Settings["deposit_invoice"]
     fetchAll<DepositRow>(() => supabase.from("appointment_deposits").select(DEPOSIT_SELECT).gte("paid_at", since).order("paid_at")),
   ]);
   const appts = [...open_, ...issued]
-    // Sessão de pacote: a nota saiu na venda do pacote (mostra só notas antigas já pedidas)
-    .filter((a) => !a.package_id || a.invoice_status)
+    // Sessão de pacote: a nota saiu na venda do pacote (mostra só notas antigas já pedidas e o que foi pago além dele)
+    .filter((a) => !a.package_id || a.package_amount != null || a.invoice_status)
     .map((a) => fromAppointment(a, mode))
     // Atendimento pago todo com vale (ou vale + sinal) não tem nota própria
     .filter((i) => i.invoice_status || i.amount > 0);
@@ -300,6 +305,7 @@ function invoiceLine(a: InvoiceItem, company: string) {
   const when = `pago em ${fmt(a.date, "dd/MM/yyyy")}${a.serviceDate ? `; atendimento em ${fmt(a.serviceDate, "dd/MM/yyyy")}` : ""}`;
   const parts = [
     a.giftAmount > 0 && `${brl(a.giftAmount)} pagos com vale-presente`,
+    (a.packageAmount ?? 0) > 0 && `${brl(a.packageAmount!)} já pagos no pacote, com nota à parte`,
     a.deposit > 0 && `${brl(a.deposit)} de sinal com nota à parte`,
   ].filter(Boolean);
   const who = c?.cpf
@@ -1652,6 +1658,7 @@ function InvoiceIssueSheet({ row, onClose, onSaved }: { row: InvoiceItem | null;
             <p className="text-muted-foreground">
               {row.title} · {fmt(row.date, "dd/MM/yyyy")} · {brl(row.amount)}
               {row.giftAmount > 0 && ` (${brl(row.price)} − ${brl(row.giftAmount)} do vale)`}
+              {(row.packageAmount ?? 0) > 0 && ` (${brl(row.price)} − ${brl(row.packageAmount!)} do pacote)`}
             </p>
             <p className="text-muted-foreground">{row.clients?.cpf ? `CPF ${formatCpf(row.clients.cpf)}` : "Sem CPF no cadastro"}</p>
             {row.clients && formatAddress(row.clients) && <p className="text-muted-foreground">{formatAddress(row.clients)}</p>}
@@ -2031,6 +2038,11 @@ function ItemDetails({ item: a }: { item: InvoiceItem }) {
       {a.giftAmount > 0 && (
         <span className="block text-xs text-muted-foreground">
           {brl(a.price)} − {brl(a.giftAmount)} do vale{a.giftCode ? ` ${a.giftCode}` : ""}
+        </span>
+      )}
+      {(a.packageAmount ?? 0) > 0 && (
+        <span className="block text-xs text-muted-foreground">
+          {brl(a.price)} − {brl(a.packageAmount!)} já pagos no pacote
         </span>
       )}
       {a.note && <span className="block text-xs text-muted-foreground">{a.note}</span>}

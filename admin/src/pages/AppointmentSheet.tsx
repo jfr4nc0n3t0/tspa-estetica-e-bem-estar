@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { addDays, addMinutes, parseISO } from "date-fns";
 import { Check, ChevronDown, Clock, Gift, MessageCircle, Package, Plus, Star, Trash2, X } from "lucide-react";
 import { ClientSearch } from "../components/ClientSearch";
+import { PrepaidList, type PrepaidRow } from "../components/PrepaidList";
 import { Sheet } from "../components/Sheet";
 import { SlotSuggestions } from "../components/SlotSuggestions";
 import { Button, cx, Field, Input, Segmented, Select, Switch, Textarea } from "../components/ui";
@@ -27,15 +28,21 @@ import {
   type GiftCardUsage,
   comboTotal,
   comboPrices,
+  packageCovered,
 } from "../lib/types";
-import { formatServiceCounts, giftRemainingIds, giftServiceIds, pendingGiftFor } from "../lib/giftCards";
+import { creditPlan, formatServiceCounts, giftBelongsTo, giftRemainingIds, giftServiceIds, pendingGiftFor } from "../lib/giftCards";
 import { afterVisitMessage, confirmationMessage, cpfRequestMessage, reviewMessage, waLink } from "../lib/whatsapp";
 
 type DepositMethod = AppointmentDeposit["payment_method"];
 const DEPOSIT_METHODS: DepositMethod[] = ["pix", "credito", "debito", "dinheiro"];
 
-/** giftId: vale a usar (vindo de "Agendar o presente") */
-export type AppointmentDefaults = { date?: string; time?: string; room?: 1 | 2; clientId?: string; leadId?: string; giftId?: string };
+const PREPAID_LOAD_ERROR = "Não consegui ver o que ela já pagou antes. Confira a internet, feche e abra de novo.";
+
+/** Pagamento antecipado já vencido continua aparecendo por este tempo (dá para prorrogar) */
+const EXPIRED_SHOWN_DAYS = 60;
+
+/** giftId: vale a usar (vindo de "Agendar o presente"); packageId: sessão já paga a usar */
+export type AppointmentDefaults = { date?: string; time?: string; room?: 1 | 2; clientId?: string; leadId?: string; giftId?: string; packageId?: string };
 
 type LeadInfo = { id: string; name: string; whatsapp: string; interest: string | null; client_id: string | null };
 
@@ -79,6 +86,8 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
   const [clientPackages, setClientPackages] = useState<PackageUsage[]>([]);
   const [packageId, setPackageId] = useState<string | null>(null);
   const [packageTouched, setPackageTouched] = useState(false);
+  /** O pacote pedido por quem abriu ("Agendar" em Pagou, falta agendar) já foi colocado */
+  const packageDefaulted = useRef(false);
   // Vale-presente: qual vale e quanto dele usar neste atendimento
   const [giftCards, setGiftCards] = useState<GiftCardUsage[]>([]);
   const [giftId, setGiftId] = useState<string | null>(null);
@@ -110,7 +119,12 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
 
   // Preenche o formulário toda vez que abre
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setGiftCardsLoaded(false);
+      return;
+    }
+    let cancelled = false;
+    packageDefaulted.current = false;
     setError(null);
     setTimeTaken(false);
     setSuggesting(false);
@@ -130,9 +144,11 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
       setRoom(appointment.room);
       setPrice(String(appointment.price));
       setStatus(appointment.status);
-      setPayment(appointment.payment_method && appointment.payment_method !== "vale" ? appointment.payment_method : "");
-      setPaid(appointment.paid);
-      setPaidAt(appointment.paid_at ?? "");
+      // Todo pago no pacote ou no vale: se depois sobrar um resto, ele começa "a receber"
+      const prepaid = appointment.payment_method === "vale" || (Boolean(appointment.package_id) && packageCovered(appointment) >= Number(appointment.price));
+      setPayment(prepaid || appointment.payment_method === "vale" ? "" : appointment.payment_method ?? "");
+      setPaid(appointment.paid && !prepaid);
+      setPaidAt(prepaid ? "" : appointment.paid_at ?? "");
       setPackageId(appointment.package_id ?? null);
       setPackageTouched(true);
       setGiftId(appointment.gift_card_id ?? null);
@@ -186,9 +202,13 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     // Vales com saldo, inclusive os já vencidos: um atendimento antigo, dentro da validade, ainda pode usar
     // (a lista abaixo mostra só os válidos na data do atendimento). E o deste atendimento, mesmo que já usado.
     run(supabase.from("gift_card_usage").select("*").order("expires_at"))
-      .then((rows) => setGiftCards(((rows ?? []) as GiftCardUsage[]).filter((g) => g.state !== "usado" || g.id === appointment?.gift_card_id)))
-      .catch(() => setGiftCards([]))
-      .finally(() => setGiftCardsLoaded(true));
+      .then((rows) => !cancelled && setGiftCards(((rows ?? []) as GiftCardUsage[]).filter((g) => g.state !== "usado" || g.id === appointment?.gift_card_id)))
+      .catch(() => {
+        if (cancelled) return;
+        setGiftCards([]);
+        setError(PREPAID_LOAD_ERROR);
+      })
+      .finally(() => !cancelled && setGiftCardsLoaded(true));
     const leadId = !appointment ? defaults?.leadId : undefined;
     Promise.all([
       run(supabase.from("clients").select("id, name, whatsapp, allergies, pregnant, massage_pressure, preferences, review_asked_at, reviewed_at, cpf").order("name")),
@@ -216,6 +236,9 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
         if (ids.length) applyServices(ids);
       })
       .catch((err) => setError(friendlyError(err)));
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, appointment?.id]);
 
@@ -284,23 +307,24 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     let cancelled = false;
     run(supabase.from("package_usage").select("*").eq("client_id", clientId).order("paid_at"))
       .then((rows) => !cancelled && setClientPackages(rows as PackageUsage[]))
-      .catch(() => !cancelled && setClientPackages([]));
+      .catch(() => {
+        if (cancelled) return;
+        setClientPackages([]);
+        setError(PREPAID_LOAD_ERROR);
+      });
     return () => {
       cancelled = true;
     };
   }, [open, clientMode, clientId]);
 
-  /** Pacote que serve para este atendimento: mesmo serviço (um só), com sessão livre e válido na data */
-  const eligiblePackage = useMemo(() => {
-    if (selectedServices.length !== 1) return undefined;
-    const serviceId = selectedServices[0].id;
-    return clientPackages.find(
-      (p) =>
-        p.service_id === serviceId &&
-        (p.id === appointment?.package_id || (p.state === "ativo" && p.available > 0)) &&
-        (!p.expires_at || p.expires_at >= date),
-    );
-  }, [clientPackages, selectedServices, appointment?.package_id, date]);
+  /** Tem sessão livre (ou é a deste atendimento) e vale na data */
+  const packageUsable = (p: PackageUsage) =>
+    (p.id === appointment?.package_id || (p.state === "ativo" && p.available > 0)) && (!p.expires_at || p.expires_at >= date);
+  /** Pacote que serve para este atendimento: de um dos serviços escolhidos (os outros são cobrados à parte) */
+  const eligiblePackage = (() => {
+    const fits = clientPackages.filter((p) => p.service_id && serviceIds.includes(p.service_id) && packageUsable(p));
+    return fits.find((p) => p.id === packageId) ?? fits[0];
+  })();
   const usingPackage = packageId ? clientPackages.find((p) => p.id === packageId) : undefined;
 
   // Novo atendimento: já usa o pacote quando existe um que serve (até a pessoa desligar)
@@ -309,16 +333,56 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     setPackageId(eligiblePackage?.id ?? null);
   }, [eligiblePackage, packageTouched]);
 
-  // Usando pacote: valor = valor por sessão do pacote
+  /** Valor do atendimento com o pacote: a sessão pelo valor pago nele + os outros serviços */
+  function priceWithPackage(p: PackageUsage, list: Service[]) {
+    const prices = comboPrices(list);
+    const sum = list.reduce((acc, s, i) => (s.id === p.service_id ? acc : acc + prices[i]), Number(p.unit_price));
+    return Math.round(sum * 100) / 100;
+  }
+
+  // Usando pacote: o valor acompanha a sessão e os outros serviços (o de um agendamento salvo só muda se mexerem nos serviços)
   useEffect(() => {
-    if (usingPackage) setPrice(String(usingPackage.unit_price));
-  }, [usingPackage]);
+    if (!usingPackage || (appointment?.package_id === usingPackage.id && !servicesTouched)) return;
+    setPrice(String(priceWithPackage(usingPackage, selectedServices)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [usingPackage, serviceIds]);
+
+  /** Usar uma sessão já paga: coloca o serviço dela, se faltar, e o desconto */
+  function applyPackage(p: PackageUsage) {
+    const service = services.find((s) => s.id === p.service_id);
+    if (!service) return;
+    if (giftId) removeGift();
+    // Trocando de pacote, o serviço do anterior dá lugar ao deste
+    const list = serviceIds.includes(service.id) ? selectedServices : [...selectedServices.filter((s) => s.id !== usingPackage?.service_id), service];
+    if (list !== selectedServices) applyServices(list.map((s) => s.id));
+    setPackageTouched(true);
+    setPackageId(p.id);
+    setPrice(String(priceWithPackage(p, list)));
+  }
+
+  // Veio de "Agendar" de uma sessão paga: já coloca o serviço e o desconto
+  useEffect(() => {
+    if (!open || appointment || !defaults?.packageId || packageDefaulted.current) return;
+    const p = clientPackages.find((x) => x.id === defaults.packageId);
+    if (!p) return;
+    packageDefaulted.current = true;
+    if (packageUsable(p) && serviceIds.length === 0) applyPackage(p);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, clientPackages, defaults?.packageId]);
+
+  /** Outra cliente: a sessão paga da anterior sai do agendamento */
+  function changeClient(mode: "existing" | "new", id = clientId) {
+    if (packageId) togglePackage(false);
+    setPackageTouched(false);
+    setClientMode(mode);
+    setClientId(id);
+  }
 
   function togglePackage(on: boolean) {
-    setPackageTouched(true);
     if (on && eligiblePackage) {
-      setPackageId(eligiblePackage.id);
+      applyPackage(eligiblePackage);
     } else {
+      setPackageTouched(true);
       setPackageId(null);
       setPaid(false);
       setPaidAt("");
@@ -334,15 +398,26 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     Number(g.balance) + (appointment?.gift_card_id === g.id && appointment.status !== "cancelado" ? Number(appointment.gift_amount) : 0);
   const priceNum = Number(price.replace(",", ".")) || 0;
   const giftNum = usingGift ? Math.min(Number(giftAmount.replace(",", ".")) || 0, priceNum) : 0;
-  const dueNow = Math.max(0, priceNum - giftNum);
+  /** Com outros serviços juntos, o pacote cobre só a sessão dele */
+  const packageNum = !usingPackage
+    ? 0
+    : keepsOldServices && appointment?.package_id === usingPackage.id
+      ? packageCovered(appointment)
+      : selectedServices.length > 1
+        ? Math.min(Number(usingPackage.unit_price), priceNum)
+        : priceNum;
+  const packageCoversAll = Boolean(usingPackage) && packageNum >= priceNum;
+  /** Só a sessão do pacote: o valor é o dela, sem editar */
+  const packageFixed = Boolean(usingPackage) && selectedServices.length <= 1;
+  const dueNow = Math.max(0, Math.round((priceNum - giftNum - packageNum) * 100) / 100);
   const giftCoversAll = Boolean(usingGift) && giftNum > 0 && dueNow === 0;
-  const hasDeposit = depositOn && !usingPackage && !giftCoversAll;
+  const hasDeposit = depositOn && !packageCoversAll && !giftCoversAll;
   const depositNum = hasDeposit ? Number(depositAmount.replace(",", ".")) || 0 : 0;
   /** O que falta receber depois do vale e do sinal */
   const restDue = Math.max(0, dueNow - depositNum);
 
   /** O que mostrar no rodapé e na linha "Pagamento" */
-  const total = usingPackage
+  const total = packageCoversAll
     ? { label: "Pago no pacote", value: priceNum }
     : giftCoversAll
       ? { label: usingGift?.kind === "credito" ? "Pago com crédito" : "Pago com vale", value: priceNum }
@@ -350,12 +425,12 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
         ? { label: "Valor", value: priceNum }
         : paid
           ? { label: "Pago", value: dueNow }
-          : { label: hasDeposit || giftNum > 0 ? "Falta receber" : "A receber", value: restDue };
+          : { label: hasDeposit || giftNum > 0 || packageNum > 0 ? "Falta receber" : "A receber", value: restDue };
 
   // Nota fiscal: concluído e pago, mas a cliente não tem CPF no cadastro
   const askCpf =
     status === "concluido" &&
-    (Boolean(usingPackage) || giftCoversAll || paid) &&
+    (packageCoversAll || giftCoversAll || paid) &&
     (clientMode === "new" ? newName.trim().length >= 2 : Boolean(selectedClient) && !selectedClient?.cpf);
   const cpfWhatsapp = clientMode === "new" ? newWhatsapp.replace(/\D/g, "") : selectedClient?.whatsapp;
   // Vales que servem: com saldo e válidos na data. Os do nome da cliente aparecem primeiro.
@@ -373,21 +448,29 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [giftCards, clientMode, clientId, selectedClient?.name, newName, date, appointment?.gift_card_id]);
 
-  /** Crédito da cliente (pagou antes e ainda não usou), para oferecer ao agendar */
-  const clientCredit =
-    clientMode === "existing" && clientId && !usingGift && !usingPackage
-      ? giftOptions.find((g) => g.kind === "credito" && (g.recipient_id === clientId || g.buyer_id === clientId) && giftRoom(g) > 0)
-      : undefined;
-
-  const paymentSummary =
-    `${brl(total.value)} · ${total.label.toLowerCase()}` + (clientCredit ? ` · tem ${brl(giftRoom(clientCredit))} de crédito` : "");
+  const paymentSummary = `${brl(total.value)} · ${total.label.toLowerCase()}`;
 
   function chooseGift(g: GiftCardUsage) {
+    if (packageId) togglePackage(false);
+    let list = selectedServices;
+    if (list.length === 0 && !keepsOldServices) {
+      // Nada escolhido ainda: coloca os cuidados do vale (ou do crédito)
+      const ids = [...new Set(giftRemainingIds(g) ?? giftServiceIds(g, services))];
+      list = ids.map((id) => services.find((s) => s.id === id)).filter((s): s is Service => Boolean(s));
+      if (list.length) applyServices(list.map((s) => s.id));
+    }
+    const base = list === selectedServices && !packageId ? priceNum : comboTotal(list);
+    const plan = creditPlan(g, giftRoom(g), list, services);
+    const value = plan?.price ?? base;
+    const covered = Math.min(plan?.amount ?? giftRoom(g), value);
+    if (plan) setPrice(String(value));
     setGiftId(g.id);
-    setGiftAmount(String(Math.min(giftRoom(g), priceNum)));
+    setGiftAmount(String(covered));
+    // Crédito dela: o desconto acompanha se os serviços mudarem
+    setGiftAuto(g.kind === "credito");
     setPickingGift(false);
     // O que o vale não cobre continua com a forma de pagamento escolhida
-    if (Math.min(giftRoom(g), priceNum) >= priceNum) {
+    if (covered >= value) {
       setPaid(false);
       setPaidAt("");
       setPayment("");
@@ -395,6 +478,8 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
   }
 
   function removeGift() {
+    // Os cuidados do crédito voltam ao preço normal
+    if (usingGift && giftAuto && creditPlan(usingGift, giftRoom(usingGift), selectedServices, services)) setPrice(String(comboTotal(selectedServices)));
     setGiftId(null);
     setGiftAmount("");
     setPickingGift(false);
@@ -411,7 +496,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     if (giftAuto) removeGift();
     if (!selectedClient || clientMode !== "existing" || (giftId && !giftAuto)) return;
     const chosen = defaults?.giftId ? giftCards.find((g) => g.id === defaults.giftId) : undefined;
-    const g = chosen && chosen.state === "ativo" ? chosen : pendingGiftFor(giftCards, selectedClient, date);
+    const g = chosen && chosen.state === "ativo" ? chosen : defaults?.packageId ? undefined : pendingGiftFor(giftCards, selectedClient, date);
     if (!g) return;
     // O que falta do vale (sem repetir: um de cada cuidado neste atendimento)
     const left = giftRemainingIds(g);
@@ -427,15 +512,82 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, appointment, giftCardsLoaded, clientMode, selectedClient?.id, giftCheckedFor]);
 
+  // Crédito de cuidados já pagos: eles entram pelo que ela pagou, não pelo preço de hoje
+  const plan = giftAuto && usingGift ? creditPlan(usingGift, giftRoom(usingGift), selectedServices, services) : null;
+  useEffect(() => {
+    if (plan) setPrice(String(plan.price));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [giftAuto, usingGift?.id, serviceIds]);
+
   // Vale colocado sozinho: usa do vale o que couber no valor do atendimento (até alguém mudar à mão)
   useEffect(() => {
     if (!giftAuto || !usingGift) return;
-    setGiftAmount(String(Math.min(giftRoom(usingGift), priceNum)));
+    setGiftAmount(String(Math.min(plan?.amount ?? giftRoom(usingGift), priceNum)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [giftAuto, usingGift?.id, priceNum]);
+  }, [giftAuto, usingGift?.id, priceNum, plan?.amount]);
+
+  // ----- O que ela já pagou antes (logo abaixo da cliente) -----
+  const prepaidRows: PrepaidRow[] = (() => {
+    if (!open || clientMode !== "existing" || !selectedClient || status === "cancelado" || status === "faltou") return [];
+    // Agendamento já pago de outro jeito: não oferece
+    if (appointment?.paid) return [];
+    const day = (d: string) => fmt(`${d}T00:00:00`, "dd/MM/yy");
+    const oldest = toDateInput(addDays(new Date(), -EXPIRED_SHOWN_DAYS));
+    const validity = (expires: string | null) =>
+      !expires || expires >= "2099"
+        ? { ok: true, text: "" }
+        : expires < today
+          ? { ok: false, text: ` · venceu em ${day(expires)}. Para usar, mude a validade na ficha dela` }
+          : expires < date
+            ? { ok: false, text: ` · vence em ${day(expires)}, antes deste horário` }
+            : { ok: true, text: ` · vale até ${day(expires)}` };
+    const rows: PrepaidRow[] = [];
+    for (const p of clientPackages) {
+      const inUse = usingPackage?.id === p.id;
+      if (!inUse && (p.available <= 0 || (p.expires_at && p.expires_at < oldest))) continue;
+      const v = validity(p.expires_at);
+      rows.push({
+        key: p.id,
+        title: `${p.available || 1}× ${p.service_name}`,
+        detail: `pago em ${day(p.paid_at)}${v.text}`,
+        inUse,
+        discount: packageNum,
+        onUse: v.ok && services.some((s) => s.id === p.service_id) ? () => applyPackage(p) : undefined,
+        onRemove: () => togglePackage(false),
+      });
+    }
+    for (const g of giftCards) {
+      const inUse = usingGift?.id === g.id;
+      if (!inUse && (!giftBelongsTo(g, selectedClient) || giftRoom(g) <= 0 || g.expires_at < oldest)) continue;
+      const left = giftRemainingIds(g);
+      if (!inUse && left?.length === 0) continue;
+      const v = validity(g.expires_at);
+      const cares = left?.length ? formatServiceCounts(left, services) : "";
+      rows.push({
+        key: g.id,
+        title: g.kind === "credito" ? cares || `${brl(giftRoom(g))} de crédito` : `Vale-presente ${g.code} · ${cares || brl(giftRoom(g))}`,
+        detail:
+          `${g.kind === "credito" ? "pago" : "comprado"} em ${day(g.paid_at)}${cares ? ` · saldo ${brl(giftRoom(g))}` : ""}${v.text}` +
+          (inUse && (left?.length ?? 0) > 1 ? ". Se for marcar só uma parte, tire o que não for agora" : ""),
+        inUse,
+        discount: giftNum,
+        onUse: v.ok ? () => chooseGift(g) : undefined,
+        onRemove: removeGift,
+      });
+    }
+    return rows.sort((a, b) => Number(b.inUse) - Number(a.inUse));
+  })();
 
   /** Troca a lista de serviços e soma duração e valor. */
   function applyServices(ids: string[]) {
+    // Tirou o serviço do pacote: a sessão volta para ela e o painel procura de novo o que serve
+    if (usingPackage && !ids.includes(usingPackage.service_id ?? "")) {
+      setPackageId(null);
+      setPackageTouched(false);
+      setPaid(false);
+      setPaidAt("");
+      setPayment("");
+    }
     setServiceIds(ids);
     setServicesTouched(true);
     const list = ids.map((id) => services.find((s) => s.id === id)).filter((s): s is Service => Boolean(s));
@@ -485,6 +637,8 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
       return setError(professionals.some((p) => p.active) ? "Escolha a profissional." : "Cadastre uma profissional em Mais → Profissionais.");
     }
     if (Number.isNaN(priceValue) || priceValue < 0) return payError("Valor inválido.");
+    // Sem a lista de pacotes e vales, salvar tiraria o que já foi pago deste agendamento
+    if (appointment && ((packageId && !usingPackage) || (giftId && !usingPackage && !usingGift))) return setError(PREPAID_LOAD_ERROR);
     if (usingGift) {
       if (giftNum <= 0) return payError("Informe quanto do vale usar.");
       if (giftNum > giftRoom(usingGift) + 0.001) return payError(`O vale ${usingGift.code} só tem ${brl(giftRoom(usingGift))} de saldo.`);
@@ -496,7 +650,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
       if (!depositPaidAt || depositPaidAt > today) return payError("A data do sinal não pode ser no futuro.");
     }
     if (deposit && !hasDeposit && deposit.invoice_status) return payError("O sinal já tem nota pedida ou emitida. Para tirar, volte a nota dele para “A pedir” em Notas fiscais.");
-    if (!usingPackage && !giftCoversAll && paid && !payment) return payError("Escolha a forma de pagamento para marcar como pago.");
+    if (!packageCoversAll && !giftCoversAll && paid && !payment) return payError("Escolha a forma de pagamento para marcar como pago.");
     if (paid && paidAt > today) return payError("A data do pagamento não pode ser no futuro.");
     if (askCpf && cpf && !isValidCpf(cpf)) return setError("O CPF não confere. Veja se algum número foi digitado errado.");
 
@@ -551,12 +705,14 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
         status,
         // Sessão de pacote: o banco marca como paga (na data da venda) e não cria nova entrada
         package_id: usingPackage ? usingPackage.id : null,
+        // Com outros serviços juntos: o pacote cobre só a sessão dele e o resto fica a receber
+        ...(usingPackage && !packageCoversAll ? { package_amount: packageNum } : appointment?.package_amount != null ? { package_amount: null } : {}),
         // Vale-presente: o banco desconta do saldo; se cobre tudo, marca pago sem nova entrada
         gift_card_id: usingGift ? usingGift.id : null,
         gift_amount: usingGift ? giftNum : 0,
-        payment_method: usingPackage ? "pacote" : giftCoversAll ? "vale" : payment || null,
-        paid: usingPackage || giftCoversAll ? true : paid,
-        paid_at: usingPackage || giftCoversAll ? null : paid ? paidAt || null : null,
+        payment_method: packageCoversAll ? "pacote" : giftCoversAll ? "vale" : payment || null,
+        paid: packageCoversAll || giftCoversAll ? true : paid,
+        paid_at: packageCoversAll || giftCoversAll ? null : paid ? paidAt || null : null,
         notes: notes.trim() || null,
       };
 
@@ -705,7 +861,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
                 <button
                   type="button"
                   className="text-sm font-medium text-primary"
-                  onClick={() => setClientMode(clientMode === "existing" ? "new" : "existing")}
+                  onClick={() => changeClient(clientMode === "existing" ? "new" : "existing")}
                 >
                   {clientMode === "existing" ? "+ Nova cliente" : "Escolher existente"}
                 </button>
@@ -722,7 +878,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
                     <button
                       type="button"
                       className="font-medium text-primary underline-offset-2 hover:underline"
-                      onClick={() => { setClientMode("existing"); setClientId(newClientMatch.client.id); }}
+                      onClick={() => changeClient("existing", newClientMatch.client.id)}
                     >
                       Usar esta cliente
                     </button>
@@ -734,10 +890,10 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
                 key={String(open)}
                 clients={clients}
                 value={clientId}
-                onChange={setClientId}
+                onChange={(id) => changeClient("existing", id)}
                 locked={editing}
                 onCreate={(name) => {
-                  setClientMode("new");
+                  changeClient("new");
                   setNewName(name);
                 }}
               />
@@ -755,30 +911,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
             </div>
           )}
 
-          {giftAuto && usingGift && selectedClient && (
-            <p className="-mt-1 flex gap-2 rounded-xl bg-ochre/15 px-3.5 py-2.5 text-sm text-ochre">
-              <Gift className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-              {usingGift.kind === "credito" && giftServiceIds(usingGift, services).length > 0 ? (
-                <span>
-                  {selectedClient.name.split(" ")[0]} pagou antes: <b className="font-medium">{formatServiceCounts(giftRemainingIds(usingGift) ?? giftServiceIds(usingGift, services), services)}</b>.
-                  Já colocamos os serviços e o pagamento. Se for marcar só uma parte, tire o que não for agora.
-                </span>
-              ) : usingGift.kind === "credito" ? (
-                <span>
-                  {selectedClient.name.split(" ")[0]} tem {brl(giftRoom(usingGift))} de crédito, pago em {fmt(`${usingGift.paid_at}T00:00:00`, "dd/MM")}. Já entra como pagamento
-                  (sem nota nova). Se não for usar agora, toque no X.
-                </span>
-              ) : (
-              <span>
-                {selectedClient.name.split(" ")[0]} tem o vale <b className="font-mono font-medium">{usingGift.code}</b>
-                {(giftRemainingIds(usingGift)?.length ?? 0) > 0 && Number(usingGift.quantity) > 1 && `. Faltam ${formatServiceCounts(giftRemainingIds(usingGift)!, services, ", ")}`}
-                {giftServiceIds(usingGift, services).length
-                  ? ". Já colocamos os cuidados do presente e o desconto."
-                  : ` de ${brl(giftRoom(usingGift))}. Escolha o serviço: o desconto entra sozinho.`}
-              </span>
-              )}
-            </p>
-          )}
+          {selectedClient && <PrepaidList name={selectedClient.name.split(" ")[0]} rows={prepaidRows} />}
 
           <div>
             <span className="mb-1.5 block text-sm font-medium text-foreground/80">Serviços</span>
@@ -843,7 +976,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
             )}
             {selectedServices.length > 1 && (
               <p className="mt-1.5 text-sm font-medium text-primary">
-                Total: {durationMin} min · {brl(comboTotal(selectedServices))}
+                Total: {durationMin} min · {brl(usingPackage || plan ? priceNum : comboTotal(selectedServices))}
               </p>
             )}
             {selectedServices.length > 1 && needsProfessional && selectedServices.some((s) => !s.needs_professional) && (
@@ -999,17 +1132,17 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
                           ? `Sessão do pacote de ${usingPackage.sessions}`
                           : `Usar o pacote · sessão ${(eligiblePackage ?? usingPackage)!.used + (eligiblePackage ?? usingPackage)!.reserved + 1} de ${(eligiblePackage ?? usingPackage)!.sessions}`
                       }
-                      description={usingPackage ? "Já pago na venda do pacote. Não gera nova entrada no Financeiro." : `${(eligiblePackage ?? usingPackage)!.available} sessão(ões) disponível(is) no pacote.`}
+                      description={packageCoversAll ? "Já pago na venda do pacote. Não gera nova entrada no Financeiro." : usingPackage ? `Cobre ${services.find((s) => s.id === usingPackage.service_id)?.name ?? usingPackage.service_name}. O resto é cobrado à parte.` : `${(eligiblePackage ?? usingPackage)!.available} sessão(ões) disponível(is) no pacote.`}
                     />
                   </div>
                 </div>
               )}
-              <div className={!usingPackage && !giftCoversAll ? "grid grid-cols-2 gap-3" : undefined}>
-                <Field label="Valor (R$)" hint={usingPackage ? "valor por sessão do pacote" : undefined}>
-                  <Input inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} readOnly={Boolean(usingPackage)} className={usingPackage ? "text-muted-foreground" : undefined} />
+              <div className={!packageCoversAll && !giftCoversAll ? "grid grid-cols-2 gap-3" : undefined}>
+                <Field label="Valor (R$)" hint={usingPackage && !packageFixed ? "sessão do pacote + outros" : usingPackage ? "valor por sessão do pacote" : undefined}>
+                  <Input inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} readOnly={packageFixed} className={packageFixed ? "text-muted-foreground" : undefined} />
                 </Field>
-                {!usingPackage && !giftCoversAll && (
-                  <Field label={usingGift || hasDeposit ? "Forma do restante" : "Forma"} hint={usingGift || hasDeposit ? `Restante: ${brl(restDue)}` : undefined}>
+                {!packageCoversAll && !giftCoversAll && (
+                  <Field label={usingPackage || usingGift || hasDeposit ? "Forma do restante" : "Forma"} hint={usingPackage || usingGift || hasDeposit ? `Restante: ${brl(restDue)}` : undefined}>
                     <Select value={payment} onChange={(e) => setPayment(e.target.value as PaymentMethod | "")}>
                       <option value="">A definir</option>
                       {/* "Pacote" só aparece em atendimentos antigos que já usavam; os novos usam o controle de pacotes */}
@@ -1024,17 +1157,6 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
                   </Field>
                 )}
               </div>
-              {clientCredit && (
-                <div className="rounded-2xl border border-primary/30 bg-primary/[0.07] px-4 py-3 text-sm" role="status">
-                  <p>
-                    <strong className="font-medium">{selectedClient?.name.split(" ")[0] ?? "Ela"} tem {brl(giftRoom(clientCredit))} de crédito</strong>{" "}
-                    <span className="text-muted-foreground">(pago em {fmt(`${clientCredit.paid_at}T00:00:00`, "dd/MM")}).</span>
-                  </p>
-                  <button type="button" onClick={() => chooseGift(clientCredit)} className="mt-1 font-medium text-primary underline-offset-2 hover:underline">
-                    Usar no atendimento
-                  </button>
-                </div>
-              )}
               {!usingPackage && (usingGift || giftOptions.length > 0) && (
                 <GiftBlock
                   gift={usingGift}
@@ -1055,7 +1177,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
                   dueNow={dueNow}
                 />
               )}
-              {!usingPackage && !giftCoversAll && (
+              {!packageCoversAll && !giftCoversAll && (
                 <div className="rounded-xl bg-muted/60 px-4 py-3">
                   <Switch
                     checked={depositOn}
@@ -1102,7 +1224,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
                   )}
                 </div>
               )}
-              {!usingPackage && !giftCoversAll && (
+              {!packageCoversAll && !giftCoversAll && (
                 <div className="rounded-xl bg-muted/60 px-4 py-3">
                   <Switch
                     checked={paid}
@@ -1111,7 +1233,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
                       // Padrão: hoje se o atendimento ainda vai acontecer (pagou adiantado); senão, o dia do atendimento
                       if (v && !paidAt) setPaidAt(date > today ? today : date);
                     }}
-                    label={hasDeposit ? "Restante pago" : "Pago"}
+                    label={hasDeposit || usingPackage ? "Restante pago" : "Pago"}
                     description={
                       paid
                         ? "Entra no Financeiro na data do pagamento."
