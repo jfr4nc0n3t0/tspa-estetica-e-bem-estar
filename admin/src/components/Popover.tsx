@@ -69,7 +69,8 @@ export function Popover({
       return;
     }
     const inside = (t: EventTarget | null) =>
-      Boolean(t && (anchor.current?.contains(t as Node) || panel.current?.contains(t as Node)));
+      // No resize o alvo é a janela, que não é um elemento da página
+      t instanceof Node && Boolean(anchor.current?.contains(t) || panel.current?.contains(t));
     const onDown = (e: MouseEvent | TouchEvent) => !inside(e.target) && setOpen(false);
     // Esc fecha só o menu (não a ficha ou o agendamento por baixo)
     const onKey = (e: KeyboardEvent) => {

@@ -1,16 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { addDays, addMinutes, parseISO } from "date-fns";
-import { Check, Clock, Gift, MessageCircle, Package, Plus, Star, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, Clock, Gift, MessageCircle, Package, Plus, Star, Trash2, X } from "lucide-react";
 import { ClientSearch } from "../components/ClientSearch";
 import { Sheet } from "../components/Sheet";
 import { SlotSuggestions } from "../components/SlotSuggestions";
-import { Button, Field, Input, Segmented, Select, Switch, Textarea } from "../components/ui";
+import { Button, cx, Field, Input, Segmented, Select, Switch, Textarea } from "../components/ui";
 import { useConfirm } from "../components/Confirm";
 import { useToast } from "../components/Toast";
 import { useAppData } from "../lib/appData";
 import { friendlyError } from "../lib/errors";
 import { brl, cpfDigits, durationBetween, fmt, formatCpf, isValidCpf, nameKey, phoneKey, toDateInput } from "../lib/format";
-import { OPEN_STATUSES } from "../lib/pending";
+import { nowTs, OPEN_STATUSES } from "../lib/pending";
 import { buildRange, findConflict, slotTimes, type SlotSuggestion } from "../lib/slots";
 import { run, supabase } from "../lib/supabase";
 import {
@@ -103,6 +103,10 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
   const [timeTaken, setTimeTaken] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
   const suggestRef = useRef<HTMLDivElement>(null);
+  /** Seção de pagamento aberta (só faz diferença no celular) */
+  const [payOpen, setPayOpen] = useState(false);
+  const payRef = useRef<HTMLElement>(null);
+  const [notesOpen, setNotesOpen] = useState(false);
 
   // Preenche o formulário toda vez que abre
   useEffect(() => {
@@ -110,6 +114,8 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     setError(null);
     setTimeTaken(false);
     setSuggesting(false);
+    setPayOpen(appointment?.status === "concluido");
+    setNotesOpen(Boolean(appointment?.notes));
     setNewName("");
     setNewWhatsapp("");
     if (appointment) {
@@ -238,6 +244,10 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     : appointment?.needs_professional ?? true;
   // Lista de profissionais: as ativas, mais a do atendimento (se ela tiver sido desativada depois)
   const professionalOptions = professionals.filter((p) => p.active || p.id === professionalId);
+  // Sem Sala 2 não há o que escolher
+  const showRoom = settings.room2_enabled || room === 2;
+  // Agendamento novo começa como "Agendado"; o status só aparece ao registrar um horário que já passou
+  const showStatus = editing || status !== "agendado" || (Boolean(serviceLabel) && buildRange(date, time, durationMin).ends_at <= nowTs());
   const showProfessional = needsProfessional && (professionalOptions.length > 1 || !professionalOptions.some((p) => p.id === professionalId));
 
   const times = useMemo(() => {
@@ -248,6 +258,12 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
 
   const endTime = fmt(addMinutes(parseISO(`${date}T${time}:00`), durationMin), "HH:mm");
 
+
+  // O aviso fica sempre à vista no rodapé: some quando a pessoa muda o formulário
+  useEffect(() => {
+    setError(null);
+    setTimeTaken(false);
+  }, [clientId, clientMode, newName, newWhatsapp, serviceIds, professionalId, date, time, room, status, price, payment, paid, paidAt, giftId, giftAmount, depositOn, depositAmount, depositPaidAt, cpf]);
 
   /** Nova cliente com o mesmo WhatsApp ou nome de uma já cadastrada */
   const newClientMatch = useMemo(() => {
@@ -325,6 +341,17 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
   /** O que falta receber depois do vale e do sinal */
   const restDue = Math.max(0, dueNow - depositNum);
 
+  /** O que mostrar no rodapé e na linha "Pagamento" */
+  const total = usingPackage
+    ? { label: "Pago no pacote", value: priceNum }
+    : giftCoversAll
+      ? { label: usingGift?.kind === "credito" ? "Pago com crédito" : "Pago com vale", value: priceNum }
+      : status === "cancelado" || status === "faltou"
+        ? { label: "Valor", value: priceNum }
+        : paid
+          ? { label: "Pago", value: dueNow }
+          : { label: hasDeposit || giftNum > 0 ? "Falta receber" : "A receber", value: restDue };
+
   // Nota fiscal: concluído e pago, mas a cliente não tem CPF no cadastro
   const askCpf =
     status === "concluido" &&
@@ -351,6 +378,9 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     clientMode === "existing" && clientId && !usingGift && !usingPackage
       ? giftOptions.find((g) => g.kind === "credito" && (g.recipient_id === clientId || g.buyer_id === clientId) && giftRoom(g) > 0)
       : undefined;
+
+  const paymentSummary =
+    `${brl(total.value)} · ${total.label.toLowerCase()}` + (clientCredit ? ` · tem ${brl(giftRoom(clientCredit))} de crédito` : "");
 
   function chooseGift(g: GiftCardUsage) {
     setGiftId(g.id);
@@ -435,6 +465,12 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     setTimeTaken(false);
   }
 
+  /** Erro em um campo de pagamento: abre a seção para ele ficar à vista */
+  function payError(message: string) {
+    setPayOpen(true);
+    setError(message);
+  }
+
   async function save() {
     setError(null);
     setTimeTaken(false);
@@ -448,20 +484,20 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     if (needsProfessional && !professionalId) {
       return setError(professionals.some((p) => p.active) ? "Escolha a profissional." : "Cadastre uma profissional em Mais → Profissionais.");
     }
-    if (Number.isNaN(priceValue) || priceValue < 0) return setError("Valor inválido.");
+    if (Number.isNaN(priceValue) || priceValue < 0) return payError("Valor inválido.");
     if (usingGift) {
-      if (giftNum <= 0) return setError("Informe quanto do vale usar.");
-      if (giftNum > giftRoom(usingGift) + 0.001) return setError(`O vale ${usingGift.code} só tem ${brl(giftRoom(usingGift))} de saldo.`);
-      if (date > usingGift.expires_at) return setError(`O vale ${usingGift.code} vence em ${fmt(`${usingGift.expires_at}T00:00:00`, "dd/MM/yyyy")}.`);
+      if (giftNum <= 0) return payError("Informe quanto do vale usar.");
+      if (giftNum > giftRoom(usingGift) + 0.001) return payError(`O vale ${usingGift.code} só tem ${brl(giftRoom(usingGift))} de saldo.`);
+      if (date > usingGift.expires_at) return payError(`O vale ${usingGift.code} vence em ${fmt(`${usingGift.expires_at}T00:00:00`, "dd/MM/yyyy")}.`);
     }
     if (hasDeposit) {
-      if (depositNum <= 0) return setError("Informe o valor do sinal.");
-      if (depositNum >= dueNow) return setError("O sinal precisa ser menor que o valor. Se ela pagou tudo, desligue o sinal e marque como pago.");
-      if (!depositPaidAt || depositPaidAt > today) return setError("A data do sinal não pode ser no futuro.");
+      if (depositNum <= 0) return payError("Informe o valor do sinal.");
+      if (depositNum >= dueNow) return payError("O sinal precisa ser menor que o valor. Se ela pagou tudo, desligue o sinal e marque como pago.");
+      if (!depositPaidAt || depositPaidAt > today) return payError("A data do sinal não pode ser no futuro.");
     }
-    if (deposit && !hasDeposit && deposit.invoice_status) return setError("O sinal já tem nota pedida ou emitida. Para tirar, volte a nota dele para “A pedir” em Notas fiscais.");
-    if (!usingPackage && !giftCoversAll && paid && !payment) return setError("Escolha a forma de pagamento para marcar como pago.");
-    if (paid && paidAt > today) return setError("A data do pagamento não pode ser no futuro.");
+    if (deposit && !hasDeposit && deposit.invoice_status) return payError("O sinal já tem nota pedida ou emitida. Para tirar, volte a nota dele para “A pedir” em Notas fiscais.");
+    if (!usingPackage && !giftCoversAll && paid && !payment) return payError("Escolha a forma de pagamento para marcar como pago.");
+    if (paid && paidAt > today) return payError("A data do pagamento não pode ser no futuro.");
     if (askCpf && cpf && !isValidCpf(cpf)) return setError("O CPF não confere. Veja se algum número foi digitado errado.");
 
     const range = buildRange(date, time, durationMin);
@@ -595,260 +631,264 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
       open={open}
       onClose={onClose}
       title={editing ? "Agendamento" : "Novo agendamento"}
+      wide
       footer={
-        <div className="flex items-center gap-2.5">
-          {editing && (
-            <Button variant="danger" size="icon" className="h-11 w-11" onClick={remove} aria-label="Excluir agendamento" disabled={saving}>
-              <Trash2 className="h-4 w-4" />
-            </Button>
-          )}
-          {editing && whatsappNumber && (
-            <a
-              href={waLink(
-                whatsappNumber,
-                appointment?.status === "concluido"
-                  ? afterVisitMessage(selectedClient?.name ?? "", serviceLabel)
-                  : confirmationMessage(selectedClient?.name ?? "", serviceLabel, `${date}T${time}:00`),
-              )}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex h-11 items-center gap-2 rounded-full border border-input px-4 text-sm font-medium hover:bg-muted"
-            >
-              <MessageCircle className="h-4 w-4" /> {appointment?.status === "concluido" ? "Como foi?" : "Confirmar"}
-            </a>
-          )}
-          <Button className="ml-auto min-w-28" onClick={save} loading={saving}>
-            Salvar
-          </Button>
-        </div>
-      }
-    >
-      <div className="space-y-4">
-        {editing && appointment?.status === "concluido" && selectedClient && (
-          <ReviewBox
-            name={selectedClient.name}
-            whatsapp={selectedClient.whatsapp}
-            asked={review.asked}
-            done={review.done}
-            onAsked={() => markReview("review_asked_at", toDateInput(new Date()))}
-            onDone={(v) => markReview("reviewed_at", v ? toDateInput(new Date()) : null)}
-          />
-        )}
-        {lead && (
-          <p className="rounded-xl bg-primary/10 px-3.5 py-2.5 text-sm text-primary">
-            Agendamento do lead <strong className="font-semibold">{lead.name}</strong>. Ele só vai para “Agendou” quando você salvar.
-          </p>
-        )}
-        {/* Cliente */}
-        <div>
-          <div className="mb-1.5 flex items-center justify-between">
-            <span className="text-sm font-medium text-foreground/80">Cliente</span>
-            {!editing && (
-              <button
-                type="button"
-                className="text-sm font-medium text-primary"
-                onClick={() => setClientMode(clientMode === "existing" ? "new" : "existing")}
-              >
-                {clientMode === "existing" ? "+ Nova cliente" : "Escolher existente"}
-              </button>
-            )}
-          </div>
-          {clientMode === "new" ? (
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Input placeholder="Nome" value={newName} onChange={(e) => setNewName(e.target.value)} />
-              <Input placeholder="WhatsApp com DDD" inputMode="tel" value={newWhatsapp} onChange={(e) => setNewWhatsapp(e.target.value)} />
-              {newClientMatch && (
-                <p className="rounded-xl bg-ochre/10 px-3.5 py-2.5 text-sm sm:col-span-2" role="status">
-                  {newClientMatch.by === "whatsapp" ? "Esse WhatsApp já é de " : "Já existe uma cliente chamada "}
-                  <strong>{newClientMatch.client.name}</strong>.{" "}
-                  <button
-                    type="button"
-                    className="font-medium text-primary underline-offset-2 hover:underline"
-                    onClick={() => { setClientMode("existing"); setClientId(newClientMatch.client.id); }}
-                  >
-                    Usar esta cliente
-                  </button>
-                </p>
+        <>
+          {error && (
+            <div className="mb-3 rounded-xl bg-danger/10 px-3.5 py-2.5 text-sm text-danger" role="alert">
+              <p>{error}</p>
+              {timeTaken && OPEN_STATUSES.includes(status) && (
+                <button type="button" onClick={openSuggestions} className="mt-1 inline-flex items-center gap-1.5 font-medium underline underline-offset-2">
+                  <Clock className="h-3.5 w-3.5" aria-hidden="true" /> Sugerir horário
+                </button>
               )}
             </div>
-          ) : (
-            <ClientSearch
-              key={String(open)}
-              clients={clients}
-              value={clientId}
-              onChange={setClientId}
-              locked={editing}
-              onCreate={(name) => {
-                setClientMode("new");
-                setNewName(name);
-              }}
+          )}
+          <div className="flex flex-wrap items-center gap-2.5">
+            {serviceLabel && (
+              // Editando no celular há mais botões: o total fica em uma linha própria
+              <p className={cx("flex items-baseline gap-1.5 text-sm", editing && "w-full justify-between md:order-1 md:ml-auto md:w-auto")}>
+                <span className="text-muted-foreground">{total.label}</span>
+                <strong className="text-base font-semibold tabular-nums">{brl(total.value)}</strong>
+              </p>
+            )}
+            {editing && (
+              <Button variant="danger" size="icon" className="h-11 w-11" onClick={remove} aria-label="Excluir agendamento" disabled={saving}>
+                <Trash2 className="h-4 w-4" />
+              </Button>
+            )}
+            {editing && whatsappNumber && (
+              <a
+                href={waLink(
+                  whatsappNumber,
+                  appointment?.status === "concluido"
+                    ? afterVisitMessage(selectedClient?.name ?? "", serviceLabel)
+                    : confirmationMessage(selectedClient?.name ?? "", serviceLabel, `${date}T${time}:00`),
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-11 items-center gap-2 rounded-full border border-input px-4 text-sm font-medium hover:bg-muted"
+              >
+                <MessageCircle className="h-4 w-4" /> {appointment?.status === "concluido" ? "Como foi?" : "Confirmar"}
+              </a>
+            )}
+            <Button className={cx("ml-auto min-w-28", editing && "md:order-2 md:ml-2")} onClick={save} loading={saving}>
+              {editing || status !== "agendado" ? "Salvar" : "Agendar"}
+            </Button>
+          </div>
+        </>
+      }
+    >
+      <div className="md:grid md:min-h-full md:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+        {/* O agendamento: quem, o quê e quando */}
+        <div className="space-y-4 px-5 pb-4 pt-5 md:pb-5">
+          {editing && appointment?.status === "concluido" && selectedClient && (
+            <ReviewBox
+              name={selectedClient.name}
+              whatsapp={selectedClient.whatsapp}
+              asked={review.asked}
+              done={review.done}
+              onAsked={() => markReview("review_asked_at", toDateInput(new Date()))}
+              onDone={(v) => markReview("reviewed_at", v ? toDateInput(new Date()) : null)}
             />
           )}
-        </div>
-
-        {clientMode === "existing" && selectedClient && (selectedClient.allergies || selectedClient.pregnant || selectedClient.massage_pressure || selectedClient.preferences) && (
-          <div className="-mt-1 rounded-xl bg-taupe/10 px-3.5 py-2.5 text-sm text-taupe dark:text-accent-foreground">
-            <p className="flex flex-wrap gap-x-3 gap-y-1 font-medium">
-              {selectedClient.pregnant && <span>Gestante</span>}
-              {selectedClient.allergies && <span>Alergias: {selectedClient.allergies}</span>}
-              {selectedClient.massage_pressure && <span>Pressão {PRESSURE_LABEL[selectedClient.massage_pressure].toLowerCase()}</span>}
+          {lead && (
+            <p className="rounded-xl bg-primary/10 px-3.5 py-2.5 text-sm text-primary">
+              Agendamento do lead <strong className="font-semibold">{lead.name}</strong>. Ele só vai para “Agendou” quando você salvar.
             </p>
-            {selectedClient.preferences && <p className="mt-0.5 opacity-90">{selectedClient.preferences}</p>}
-          </div>
-        )}
-
-        {giftAuto && usingGift && selectedClient && (
-          <p className="-mt-1 flex gap-2 rounded-xl bg-ochre/15 px-3.5 py-2.5 text-sm text-ochre">
-            <Gift className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            {usingGift.kind === "credito" && giftServiceIds(usingGift, services).length > 0 ? (
-              <span>
-                {selectedClient.name.split(" ")[0]} pagou antes: <b className="font-medium">{formatServiceCounts(giftRemainingIds(usingGift) ?? giftServiceIds(usingGift, services), services)}</b>.
-                Já colocamos os serviços e o pagamento. Se for marcar só uma parte, tire o que não for agora.
-              </span>
-            ) : usingGift.kind === "credito" ? (
-              <span>
-                {selectedClient.name.split(" ")[0]} tem {brl(giftRoom(usingGift))} de crédito, pago em {fmt(`${usingGift.paid_at}T00:00:00`, "dd/MM")}. Já entra como pagamento
-                (sem nota nova). Se não for usar agora, toque no X.
-              </span>
+          )}
+          {/* Cliente */}
+          <div>
+            <div className="mb-1.5 flex items-center justify-between">
+              <span className="text-sm font-medium text-foreground/80">Cliente</span>
+              {!editing && (
+                <button
+                  type="button"
+                  className="text-sm font-medium text-primary"
+                  onClick={() => setClientMode(clientMode === "existing" ? "new" : "existing")}
+                >
+                  {clientMode === "existing" ? "+ Nova cliente" : "Escolher existente"}
+                </button>
+              )}
+            </div>
+            {clientMode === "new" ? (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Input placeholder="Nome" value={newName} onChange={(e) => setNewName(e.target.value)} />
+                <Input placeholder="WhatsApp com DDD" inputMode="tel" value={newWhatsapp} onChange={(e) => setNewWhatsapp(e.target.value)} />
+                {newClientMatch && (
+                  <p className="rounded-xl bg-ochre/10 px-3.5 py-2.5 text-sm sm:col-span-2" role="status">
+                    {newClientMatch.by === "whatsapp" ? "Esse WhatsApp já é de " : "Já existe uma cliente chamada "}
+                    <strong>{newClientMatch.client.name}</strong>.{" "}
+                    <button
+                      type="button"
+                      className="font-medium text-primary underline-offset-2 hover:underline"
+                      onClick={() => { setClientMode("existing"); setClientId(newClientMatch.client.id); }}
+                    >
+                      Usar esta cliente
+                    </button>
+                  </p>
+                )}
+              </div>
             ) : (
-            <span>
-              {selectedClient.name.split(" ")[0]} tem o vale <b className="font-mono font-medium">{usingGift.code}</b>
-              {(giftRemainingIds(usingGift)?.length ?? 0) > 0 && Number(usingGift.quantity) > 1 && `. Faltam ${formatServiceCounts(giftRemainingIds(usingGift)!, services, ", ")}`}
-              {giftServiceIds(usingGift, services).length
-                ? ". Já colocamos os cuidados do presente e o desconto."
-                : ` de ${brl(giftRoom(usingGift))}. Escolha o serviço: o desconto entra sozinho.`}
-            </span>
+              <ClientSearch
+                key={String(open)}
+                clients={clients}
+                value={clientId}
+                onChange={setClientId}
+                locked={editing}
+                onCreate={(name) => {
+                  setClientMode("new");
+                  setNewName(name);
+                }}
+              />
             )}
-          </p>
-        )}
+          </div>
 
-        <div>
-          <span className="mb-1.5 block text-sm font-medium text-foreground/80">Serviços</span>
-          {selectedServices.length > 0 && (
-            <ul className="mb-2 divide-y divide-border/70 rounded-xl border border-input bg-card">
-              {selectedServices.map((s, i) => (
-                <li key={s.id} className="flex items-center gap-3 px-3.5 py-2.5">
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium">{s.name}</p>
-                    <p className="text-xs text-muted-foreground">
-                      {s.duration_min} min · {brl(selectedPrices[i])}
-                      {selectedPrices[i] !== Number(s.price) && " (junto com outro)"}
-                      {!s.needs_professional && " · sem profissional"}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => applyServices(serviceIds.filter((id) => id !== s.id))}
-                    aria-label={`Tirar ${s.name}`}
-                    className="grid h-8 w-8 place-items-center rounded-full text-muted-foreground hover:bg-muted"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </li>
-              ))}
-            </ul>
+          {clientMode === "existing" && selectedClient && (selectedClient.allergies || selectedClient.pregnant || selectedClient.massage_pressure || selectedClient.preferences) && (
+            <div className="-mt-1 rounded-xl bg-taupe/10 px-3.5 py-2.5 text-sm text-taupe dark:text-accent-foreground">
+              <p className="flex flex-wrap gap-x-3 gap-y-1 font-medium">
+                {selectedClient.pregnant && <span>Gestante</span>}
+                {selectedClient.allergies && <span>Alergias: {selectedClient.allergies}</span>}
+                {selectedClient.massage_pressure && <span>Pressão {PRESSURE_LABEL[selectedClient.massage_pressure].toLowerCase()}</span>}
+              </p>
+              {selectedClient.preferences && <p className="mt-0.5 opacity-90">{selectedClient.preferences}</p>}
+            </div>
           )}
-          {keepsOldServices && (
-            <p className="mb-2 rounded-xl border border-input bg-card px-3.5 py-2.5 font-medium">{appointment?.service_name}</p>
-          )}
-          {selectedServices.length || keepsOldServices ? (
-            // Já tem serviço: vira um link discreto que abre a lista
-            <Select
-              value=""
-              onChange={(e) => e.target.value && applyServices([...(keepsOldServices ? [] : serviceIds), e.target.value])}
-              aria-label="Adicionar serviço"
-              className="inline-flex items-center gap-1 rounded-full px-1 py-1 text-sm text-muted-foreground hover:text-primary"
-              trigger={
-                <>
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  Adicionar serviço
-                </>
-              }
-            >
-              <option value="">Adicionar serviço</option>
-              {serviceOptions.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} · {s.duration_min} min · {brl(s.addon_price != null ? s.addon_price : s.price)}
-                  {s.addon_price != null && " (junto com outro)"}
-                </option>
-              ))}
-            </Select>
-          ) : (
-            <Select value="" onChange={(e) => e.target.value && applyServices([e.target.value])} aria-label="Adicionar serviço">
-              <option value="">Escolha o serviço…</option>
-              {serviceOptions.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} · {s.duration_min} min · {brl(s.price)}
-                </option>
-              ))}
-            </Select>
-          )}
-          {selectedServices.length > 1 && (
-            <p className="mt-1.5 text-sm font-medium text-primary">
-              Total: {durationMin} min · {brl(comboTotal(selectedServices))}
+
+          {giftAuto && usingGift && selectedClient && (
+            <p className="-mt-1 flex gap-2 rounded-xl bg-ochre/15 px-3.5 py-2.5 text-sm text-ochre">
+              <Gift className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              {usingGift.kind === "credito" && giftServiceIds(usingGift, services).length > 0 ? (
+                <span>
+                  {selectedClient.name.split(" ")[0]} pagou antes: <b className="font-medium">{formatServiceCounts(giftRemainingIds(usingGift) ?? giftServiceIds(usingGift, services), services)}</b>.
+                  Já colocamos os serviços e o pagamento. Se for marcar só uma parte, tire o que não for agora.
+                </span>
+              ) : usingGift.kind === "credito" ? (
+                <span>
+                  {selectedClient.name.split(" ")[0]} tem {brl(giftRoom(usingGift))} de crédito, pago em {fmt(`${usingGift.paid_at}T00:00:00`, "dd/MM")}. Já entra como pagamento
+                  (sem nota nova). Se não for usar agora, toque no X.
+                </span>
+              ) : (
+              <span>
+                {selectedClient.name.split(" ")[0]} tem o vale <b className="font-mono font-medium">{usingGift.code}</b>
+                {(giftRemainingIds(usingGift)?.length ?? 0) > 0 && Number(usingGift.quantity) > 1 && `. Faltam ${formatServiceCounts(giftRemainingIds(usingGift)!, services, ", ")}`}
+                {giftServiceIds(usingGift, services).length
+                  ? ". Já colocamos os cuidados do presente e o desconto."
+                  : ` de ${brl(giftRoom(usingGift))}. Escolha o serviço: o desconto entra sozinho.`}
+              </span>
+              )}
             </p>
           )}
-          {selectedServices.length > 1 && needsProfessional && selectedServices.some((s) => !s.needs_professional) && (
-            <p className="mt-1 text-xs text-muted-foreground">
-              O atendimento todo fica com a profissional escolhida. Para o serviço sem profissional acontecer na Sala 2 ao mesmo tempo, agende-o separado.
-            </p>
-          )}
-        </div>
 
-        {showProfessional && (
-          <Field label="Profissional">
-            <Select value={professionalId} onChange={(e) => setProfessionalId(e.target.value)}>
-              {!professionalId && <option value="">Escolha…</option>}
-              {professionalOptions.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                  {!p.active ? " (desativada)" : ""}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        )}
+          <div>
+            <span className="mb-1.5 block text-sm font-medium text-foreground/80">Serviços</span>
+            {selectedServices.length > 0 && (
+              <ul className="mb-2 divide-y divide-border/70 rounded-xl border border-input bg-card">
+                {selectedServices.map((s, i) => (
+                  <li key={s.id} className="flex items-center gap-3 px-3.5 py-2.5">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-medium">{s.name}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {s.duration_min} min · {brl(selectedPrices[i])}
+                        {selectedPrices[i] !== Number(s.price) && " (junto com outro)"}
+                        {!s.needs_professional && " · sem profissional"}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => applyServices(serviceIds.filter((id) => id !== s.id))}
+                      aria-label={`Tirar ${s.name}`}
+                      className="grid h-8 w-8 place-items-center rounded-full text-muted-foreground hover:bg-muted"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {keepsOldServices && (
+              <p className="mb-2 rounded-xl border border-input bg-card px-3.5 py-2.5 font-medium">{appointment?.service_name}</p>
+            )}
+            {selectedServices.length || keepsOldServices ? (
+              // Já tem serviço: vira um link discreto que abre a lista
+              <Select
+                value=""
+                onChange={(e) => e.target.value && applyServices([...(keepsOldServices ? [] : serviceIds), e.target.value])}
+                aria-label="Adicionar serviço"
+                className="inline-flex items-center gap-1 rounded-full px-1 py-1 text-sm text-muted-foreground hover:text-primary"
+                trigger={
+                  <>
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    Adicionar serviço
+                  </>
+                }
+              >
+                <option value="">Adicionar serviço</option>
+                {serviceOptions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} · {s.duration_min} min · {brl(s.addon_price != null ? s.addon_price : s.price)}
+                    {s.addon_price != null && " (junto com outro)"}
+                  </option>
+                ))}
+              </Select>
+            ) : (
+              <Select value="" onChange={(e) => e.target.value && applyServices([e.target.value])} aria-label="Adicionar serviço">
+                <option value="">Escolha o serviço…</option>
+                {serviceOptions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} · {s.duration_min} min · {brl(s.price)}
+                  </option>
+                ))}
+              </Select>
+            )}
+            {selectedServices.length > 1 && (
+              <p className="mt-1.5 text-sm font-medium text-primary">
+                Total: {durationMin} min · {brl(comboTotal(selectedServices))}
+              </p>
+            )}
+            {selectedServices.length > 1 && needsProfessional && selectedServices.some((s) => !s.needs_professional) && (
+              <p className="mt-1 text-xs text-muted-foreground">
+                O atendimento todo fica com a profissional escolhida. Para o serviço sem profissional acontecer na Sala 2 ao mesmo tempo, agende-o separado.
+              </p>
+            )}
+          </div>
 
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Data">
-            <Input type="date" value={date} onChange={(e) => e.target.value && setDate(e.target.value)} />
-          </Field>
-          <Field
-            label="Hora"
-            hint={
-              endTime > settings.close_time.slice(0, 5) || endTime < time ? (
+          <div>
+            <div className="mb-1.5 flex min-h-9 items-center justify-between gap-3">
+              <span className="text-sm font-medium text-foreground/80">Quando</span>
+              {OPEN_STATUSES.includes(status) && !suggesting && (
+                <button
+                  type="button"
+                  onClick={openSuggestions}
+                  className="inline-flex h-9 items-center gap-2 rounded-full border border-primary/50 bg-primary/10 px-3.5 text-sm font-medium text-primary hover:bg-primary/20"
+                >
+                  <Clock className="h-4 w-4" aria-hidden="true" /> Sugerir horário
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Input type="date" aria-label="Data" value={date} onChange={(e) => e.target.value && setDate(e.target.value)} />
+              <Select value={time} onChange={(e) => setTime(e.target.value)} aria-label="Hora">
+                {times.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <p className="mt-1 text-right text-xs text-muted-foreground">
+              {endTime > settings.close_time.slice(0, 5) || endTime < time ? (
                 <span className="text-taupe">
                   Termina às {endTime}, depois do fechamento ({settings.close_time.slice(0, 5)})
                 </span>
               ) : (
                 `Termina às ${endTime}`
-              )
-            }
-          >
-            <Select value={time} onChange={(e) => setTime(e.target.value)}>
-              {times.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        </div>
+              )}
+            </p>
+          </div>
 
-        <Field label="Sala" hint={!settings.room2_enabled ? "A Sala 2 está desativada (Mais → Ajustes)." : undefined}>
-          <Segmented
-            value={room}
-            onChange={setRoom}
-            options={[
-              { value: 1, label: "Sala 1" },
-              { value: 2, label: "Sala 2", disabled: !settings.room2_enabled && appointment?.room !== 2 },
-            ]}
-          />
-        </Field>
-
-        {OPEN_STATUSES.includes(status) && (
-          <div ref={suggestRef}>
-            {suggesting ? (
+          {suggesting && OPEN_STATUSES.includes(status) && (
+            <div ref={suggestRef}>
               <SlotSuggestions
                 request={{
                   date,
@@ -863,227 +903,292 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
                 onPick={pickSlot}
                 onClose={() => setSuggesting(false)}
               />
-            ) : (
-              <Button variant="outline" className="w-full" onClick={openSuggestions}>
-                <Clock className="h-4 w-4" /> Sugerir horário
-              </Button>
-            )}
-          </div>
-        )}
-
-        {(eligiblePackage || usingPackage) && (
-          <div className="flex items-center gap-3 rounded-2xl border border-primary/35 bg-primary/10 px-4 py-3">
-            <Package className="h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
-            <div className="min-w-0 flex-1">
-              <Switch
-                checked={Boolean(usingPackage)}
-                onChange={togglePackage}
-                label={
-                  usingPackage && appointment?.package_id === usingPackage.id
-                    ? `Sessão do pacote de ${usingPackage.sessions}`
-                    : `Usar o pacote · sessão ${(eligiblePackage ?? usingPackage)!.used + (eligiblePackage ?? usingPackage)!.reserved + 1} de ${(eligiblePackage ?? usingPackage)!.sessions}`
-                }
-                description={usingPackage ? "Já pago na venda do pacote. Não gera nova entrada no Financeiro." : `${(eligiblePackage ?? usingPackage)!.available} sessão(ões) disponível(is) no pacote.`}
-              />
             </div>
-          </div>
-        )}
+          )}
 
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Valor (R$)" hint={usingPackage ? "valor por sessão do pacote" : undefined}>
-            <Input inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} readOnly={Boolean(usingPackage)} className={usingPackage ? "text-muted-foreground" : undefined} />
-          </Field>
-          <Field label="Status">
-            <Select value={status} onChange={(e) => setStatus(e.target.value as Status)}>
-              {(Object.keys(STATUS_LABEL) as Status[]).map((s) => (
-                <option key={s} value={s}>
-                  {STATUS_LABEL[s]}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        </div>
-
-        {clientCredit && (
-          <div className="rounded-2xl border border-primary/30 bg-primary/[0.07] px-4 py-3 text-sm" role="status">
-            <p>
-              <strong className="font-medium">{selectedClient?.name.split(" ")[0] ?? "Ela"} tem {brl(giftRoom(clientCredit))} de crédito</strong>{" "}
-              <span className="text-muted-foreground">(pago em {fmt(`${clientCredit.paid_at}T00:00:00`, "dd/MM")}).</span>
-            </p>
-            <button type="button" onClick={() => chooseGift(clientCredit)} className="mt-1 font-medium text-primary underline-offset-2 hover:underline">
-              Usar no atendimento
-            </button>
-          </div>
-        )}
-
-        {!usingPackage && (usingGift || giftOptions.length > 0) && (
-          <GiftBlock
-            gift={usingGift}
-            options={giftOptions}
-            picking={pickingGift}
-            onPick={() => setPickingGift(true)}
-            onCancelPick={() => setPickingGift(false)}
-            onChoose={chooseGift}
-            onRemove={removeGift}
-            room={giftRoom}
-            amount={giftAmount}
-            onAmount={(v) => {
-              setGiftAuto(false);
-              setGiftAmount(v);
-            }}
-            price={priceNum}
-            giftNum={giftNum}
-            dueNow={dueNow}
-          />
-        )}
-
-        {!usingPackage && !giftCoversAll && (
-          <div className="rounded-xl bg-muted/60 px-4 py-3">
-            <Switch
-              checked={depositOn}
-              onChange={(v) => {
-                setDepositOn(v);
-                if (v && !depositAmount) setDepositPaidAt(today);
-              }}
-              label="Sinal"
-              description={
-                depositOn
-                  ? "Parte paga antes do atendimento. Entra no Financeiro e em Notas fiscais no dia do pagamento."
-                  : "A cliente pagou uma parte antes?"
-              }
-            />
-            {depositOn && (
-              <div className="mt-3 grid grid-cols-[1.2fr_1fr] gap-2 border-t border-border/70 pt-3 sm:grid-cols-3">
-                <Field label="Valor do sinal">
-                  <Input inputMode="decimal" value={depositAmount} onChange={(e) => setDepositAmount(e.target.value)} placeholder="0,00" className="h-10" />
-                </Field>
-                <Field label="Forma">
-                  <Select value={depositMethod} onChange={(e) => setDepositMethod(e.target.value as DepositMethod)} className="h-10">
-                    {DEPOSIT_METHODS.map((m) => (
-                      <option key={m} value={m}>
-                        {PAYMENT_LABEL[m]}
+          {(showProfessional || showRoom) && (
+            <div className={showProfessional && showRoom ? "grid grid-cols-2 gap-3" : undefined}>
+              {showProfessional && (
+                <Field label="Profissional">
+                  <Select value={professionalId} onChange={(e) => setProfessionalId(e.target.value)}>
+                    {!professionalId && <option value="">Escolha…</option>}
+                    {professionalOptions.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                        {!p.active ? " (desativada)" : ""}
                       </option>
                     ))}
                   </Select>
                 </Field>
-                <Field label="Pago em" className="col-span-2 sm:col-span-1">
-                  <Input type="date" value={depositPaidAt} max={today} onChange={(e) => setDepositPaidAt(e.target.value)} className="h-10" />
+              )}
+              {showRoom && (
+                <Field label="Sala" hint={!settings.room2_enabled ? "A Sala 2 está desativada (Mais → Ajustes)." : undefined}>
+                  <Segmented
+                    value={room}
+                    onChange={setRoom}
+                    options={[
+                      { value: 1, label: "Sala 1" },
+                      { value: 2, label: "Sala 2", disabled: !settings.room2_enabled && appointment?.room !== 2 },
+                    ]}
+                  />
                 </Field>
-                {depositNum > 0 && (
-                  <p className="col-span-2 flex justify-between text-sm sm:col-span-3">
-                    <span className="text-muted-foreground">Restante a receber</span>
-                    <strong className="font-semibold tabular-nums">{brl(restDue)}</strong>
-                  </p>
-                )}
-                {deposit?.invoice_status && (
-                  <p className="col-span-2 text-xs text-muted-foreground sm:col-span-3">
-                    Nota do sinal {deposit.invoice_status === "emitida" ? `emitida${deposit.invoice_number ? ` (nº ${deposit.invoice_number})` : ""}` : "já pedida"}.
-                  </p>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {!usingPackage && !giftCoversAll && (
-          <>
-            <Field label={usingGift || hasDeposit ? `Forma de pagamento (restante: ${brl(restDue)})` : "Forma de pagamento"}>
-              <Select value={payment} onChange={(e) => setPayment(e.target.value as PaymentMethod | "")}>
-                <option value="">Ainda não definida</option>
-                {/* "Pacote" só aparece em atendimentos antigos que já usavam; os novos usam o controle de pacotes */}
-                {(Object.keys(PAYMENT_LABEL) as PaymentMethod[])
-                  .filter((p) => p !== "pacote" || payment === "pacote")
-                  .map((p) => (
-                    <option key={p} value={p}>
-                      {PAYMENT_LABEL[p]}
-                    </option>
-                  ))}
-              </Select>
-            </Field>
-          <div className="rounded-xl bg-muted/60 px-4 py-3">
-            <Switch
-              checked={paid}
-              onChange={(v) => {
-                setPaid(v);
-                // Padrão: hoje se o atendimento ainda vai acontecer (pagou adiantado); senão, o dia do atendimento
-                if (v && !paidAt) setPaidAt(date > today ? today : date);
-              }}
-              label={hasDeposit ? "Restante pago" : "Pago"}
-              description={
-                paid
-                  ? "Entra no Financeiro na data do pagamento."
-                  : hasDeposit
-                    ? "Marque no dia, quando a cliente pagar o resto."
-                    : status === "concluido"
-                      ? "Fica em “A receber” até marcar como pago."
-                      : undefined
-              }
-            />
-            {paid && (
-              <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/70 pt-3">
-                <label htmlFor="paid-at" className="text-sm font-medium text-foreground/80">Pago em</label>
-                <Input id="paid-at" type="date" value={paidAt} max={today} onChange={(e) => setPaidAt(e.target.value)} className="h-10 w-auto" />
-                {paidAt && paidAt !== date && (
-                  <span className="text-xs text-muted-foreground">
-                    Atendimento em {fmt(`${date}T00:00:00`, "dd/MM/yy")} · o valor entra no Financeiro em {fmt(`${paidAt}T00:00:00`, "dd/MM/yy")}.
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-          </>
-        )}
-
-        {askCpf && (
-          <div className="space-y-2.5 rounded-xl bg-ochre/10 px-3.5 py-3" role="status">
-            <p className="text-sm">
-              {clientMode === "new" ? "A nova cliente" : <strong>{selectedClient?.name}</strong>} não tem CPF no cadastro. Sem ele, a nota fiscal deste
-              atendimento não pode ser pedida.
-            </p>
-            <div className="flex flex-wrap items-center gap-2">
-              <Input
-                inputMode="numeric"
-                autoComplete="off"
-                value={formatCpf(cpf)}
-                onChange={(e) => setCpf(cpfDigits(e.target.value))}
-                placeholder="CPF: 000.000.000-00"
-                aria-label="CPF da cliente"
-                className="h-10 min-w-0 flex-1 basis-40 tabular-nums"
-              />
-              {cpfWhatsapp && (
-                <a
-                  href={waLink(cpfWhatsapp, cpfRequestMessage(clientMode === "new" ? newName : selectedClient?.name ?? ""))}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex h-10 items-center gap-1.5 rounded-full bg-primary px-3.5 text-sm font-medium text-primary-foreground hover:bg-primary/90"
-                >
-                  <MessageCircle className="h-4 w-4" /> Pedir no WhatsApp
-                </a>
               )}
             </div>
-            {cpf.length === 11 && !isValidCpf(cpf) && <p className="text-xs text-ochre">O CPF não confere. Veja se algum número foi digitado errado.</p>}
-          </div>
-        )}
+          )}
+        </div>
+        {/* Resumo, status, pagamento e observações */}
+        <div className="flex flex-col gap-4 px-5 pb-5 md:border-l md:border-border/70 md:bg-muted/30 md:pt-5">
+          {/* Resumo: só no computador, onde fica ao lado do formulário */}
+          {serviceLabel && (
+            <div className="hidden md:block">
+              <p className="font-serif text-xl leading-tight">{fmt(`${date}T${time}:00`, "EEEEEE, dd/MM 'às' HH:mm")}</p>
+              <p className="mt-0.5 text-sm text-muted-foreground">
+                {[serviceLabel, needsProfessional ? professionalName(professionalId) : "", showRoom ? `Sala ${room}` : ""].filter(Boolean).join(" · ")}
+              </p>
+            </div>
+          )}
 
-        <Field label="Observações">
-          <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Ex.: prefere música baixa" />
-        </Field>
+          {showStatus && (
+            <Field label="Status">
+              <Select
+                value={status}
+                onChange={(e) => {
+                  setStatus(e.target.value as Status);
+                  // Concluiu: a próxima coisa a fazer é receber
+                  if (e.target.value === "concluido") {
+                    setPayOpen(true);
+                    requestAnimationFrame(() => payRef.current?.scrollIntoView({ block: "start" }));
+                  }
+                }}
+              >
+                {(Object.keys(STATUS_LABEL) as Status[]).map((s) => (
+                  <option key={s} value={s}>
+                    {STATUS_LABEL[s]}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
 
-        {error && (
-          <div className="rounded-xl bg-danger/10 px-3.5 py-3 text-sm text-danger" role="alert">
-            <p>{error}</p>
-            {timeTaken && OPEN_STATUSES.includes(status) && (
-              <button type="button" onClick={openSuggestions} className="mt-1.5 inline-flex items-center gap-1.5 font-medium underline underline-offset-2">
-                <Clock className="h-3.5 w-3.5" /> Sugerir horário
-              </button>
-            )}
-          </div>
-        )}
-        {editing && appointment?.paid && (
-          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <Check className="h-3.5 w-3.5" /> Pagamento registrado no Financeiro.
-          </p>
-        )}
+          <section ref={payRef} className="scroll-mt-28">
+            {/* No celular a seção abre e fecha; no computador há espaço para ela ficar sempre aberta */}
+            <button
+              type="button"
+              onClick={() => setPayOpen((v) => !v)}
+              aria-expanded={payOpen}
+              aria-controls="appointment-payment"
+              className="flex w-full items-center gap-3 rounded-xl border border-input bg-card px-3.5 py-2.5 text-left md:hidden"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium">Pagamento</span>
+                <span className="block text-sm text-muted-foreground">{paymentSummary}</span>
+              </span>
+              <ChevronDown className={cx("h-4 w-4 shrink-0 text-muted-foreground transition-transform", payOpen && "rotate-180")} aria-hidden="true" />
+            </button>
+            <h3 className="hidden border-t border-border/70 pt-4 font-medium md:block">Pagamento</h3>
+            <div id="appointment-payment" className={cx("mt-3 space-y-3 md:block", !payOpen && "hidden")}>
+              {(eligiblePackage || usingPackage) && (
+                <div className="flex items-center gap-3 rounded-2xl border border-primary/35 bg-primary/10 px-4 py-3">
+                  <Package className="h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
+                  <div className="min-w-0 flex-1">
+                    <Switch
+                      checked={Boolean(usingPackage)}
+                      onChange={togglePackage}
+                      label={
+                        usingPackage && appointment?.package_id === usingPackage.id
+                          ? `Sessão do pacote de ${usingPackage.sessions}`
+                          : `Usar o pacote · sessão ${(eligiblePackage ?? usingPackage)!.used + (eligiblePackage ?? usingPackage)!.reserved + 1} de ${(eligiblePackage ?? usingPackage)!.sessions}`
+                      }
+                      description={usingPackage ? "Já pago na venda do pacote. Não gera nova entrada no Financeiro." : `${(eligiblePackage ?? usingPackage)!.available} sessão(ões) disponível(is) no pacote.`}
+                    />
+                  </div>
+                </div>
+              )}
+              <div className={!usingPackage && !giftCoversAll ? "grid grid-cols-2 gap-3" : undefined}>
+                <Field label="Valor (R$)" hint={usingPackage ? "valor por sessão do pacote" : undefined}>
+                  <Input inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} readOnly={Boolean(usingPackage)} className={usingPackage ? "text-muted-foreground" : undefined} />
+                </Field>
+                {!usingPackage && !giftCoversAll && (
+                  <Field label={usingGift || hasDeposit ? "Forma do restante" : "Forma"} hint={usingGift || hasDeposit ? `Restante: ${brl(restDue)}` : undefined}>
+                    <Select value={payment} onChange={(e) => setPayment(e.target.value as PaymentMethod | "")}>
+                      <option value="">A definir</option>
+                      {/* "Pacote" só aparece em atendimentos antigos que já usavam; os novos usam o controle de pacotes */}
+                      {(Object.keys(PAYMENT_LABEL) as PaymentMethod[])
+                        .filter((p) => p !== "pacote" || payment === "pacote")
+                        .map((p) => (
+                          <option key={p} value={p}>
+                            {PAYMENT_LABEL[p]}
+                          </option>
+                        ))}
+                    </Select>
+                  </Field>
+                )}
+              </div>
+              {clientCredit && (
+                <div className="rounded-2xl border border-primary/30 bg-primary/[0.07] px-4 py-3 text-sm" role="status">
+                  <p>
+                    <strong className="font-medium">{selectedClient?.name.split(" ")[0] ?? "Ela"} tem {brl(giftRoom(clientCredit))} de crédito</strong>{" "}
+                    <span className="text-muted-foreground">(pago em {fmt(`${clientCredit.paid_at}T00:00:00`, "dd/MM")}).</span>
+                  </p>
+                  <button type="button" onClick={() => chooseGift(clientCredit)} className="mt-1 font-medium text-primary underline-offset-2 hover:underline">
+                    Usar no atendimento
+                  </button>
+                </div>
+              )}
+              {!usingPackage && (usingGift || giftOptions.length > 0) && (
+                <GiftBlock
+                  gift={usingGift}
+                  options={giftOptions}
+                  picking={pickingGift}
+                  onPick={() => setPickingGift(true)}
+                  onCancelPick={() => setPickingGift(false)}
+                  onChoose={chooseGift}
+                  onRemove={removeGift}
+                  room={giftRoom}
+                  amount={giftAmount}
+                  onAmount={(v) => {
+                    setGiftAuto(false);
+                    setGiftAmount(v);
+                  }}
+                  price={priceNum}
+                  giftNum={giftNum}
+                  dueNow={dueNow}
+                />
+              )}
+              {!usingPackage && !giftCoversAll && (
+                <div className="rounded-xl bg-muted/60 px-4 py-3">
+                  <Switch
+                    checked={depositOn}
+                    onChange={(v) => {
+                      setDepositOn(v);
+                      if (v && !depositAmount) setDepositPaidAt(today);
+                    }}
+                    label="Sinal"
+                    description={
+                      depositOn
+                        ? "Parte paga antes do atendimento. Entra no Financeiro e em Notas fiscais no dia do pagamento."
+                        : "A cliente pagou uma parte antes?"
+                    }
+                  />
+                  {depositOn && (
+                    <div className="mt-3 grid grid-cols-[1.2fr_1fr] gap-2 border-t border-border/70 pt-3 sm:grid-cols-3">
+                      <Field label="Valor do sinal">
+                        <Input inputMode="decimal" value={depositAmount} onChange={(e) => setDepositAmount(e.target.value)} placeholder="0,00" className="h-10" />
+                      </Field>
+                      <Field label="Forma">
+                        <Select value={depositMethod} onChange={(e) => setDepositMethod(e.target.value as DepositMethod)} className="h-10">
+                          {DEPOSIT_METHODS.map((m) => (
+                            <option key={m} value={m}>
+                              {PAYMENT_LABEL[m]}
+                            </option>
+                          ))}
+                        </Select>
+                      </Field>
+                      <Field label="Pago em" className="col-span-2 sm:col-span-1">
+                        <Input type="date" value={depositPaidAt} max={today} onChange={(e) => setDepositPaidAt(e.target.value)} className="h-10" />
+                      </Field>
+                      {depositNum > 0 && (
+                        <p className="col-span-2 flex justify-between text-sm sm:col-span-3">
+                          <span className="text-muted-foreground">Restante a receber</span>
+                          <strong className="font-semibold tabular-nums">{brl(restDue)}</strong>
+                        </p>
+                      )}
+                      {deposit?.invoice_status && (
+                        <p className="col-span-2 text-xs text-muted-foreground sm:col-span-3">
+                          Nota do sinal {deposit.invoice_status === "emitida" ? `emitida${deposit.invoice_number ? ` (nº ${deposit.invoice_number})` : ""}` : "já pedida"}.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+              {!usingPackage && !giftCoversAll && (
+                <div className="rounded-xl bg-muted/60 px-4 py-3">
+                  <Switch
+                    checked={paid}
+                    onChange={(v) => {
+                      setPaid(v);
+                      // Padrão: hoje se o atendimento ainda vai acontecer (pagou adiantado); senão, o dia do atendimento
+                      if (v && !paidAt) setPaidAt(date > today ? today : date);
+                    }}
+                    label={hasDeposit ? "Restante pago" : "Pago"}
+                    description={
+                      paid
+                        ? "Entra no Financeiro na data do pagamento."
+                        : hasDeposit
+                          ? "Marque no dia, quando a cliente pagar o resto."
+                          : status === "concluido"
+                            ? "Fica em “A receber” até marcar como pago."
+                            : undefined
+                    }
+                  />
+                  {paid && (
+                    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/70 pt-3">
+                      <label htmlFor="paid-at" className="text-sm font-medium text-foreground/80">Pago em</label>
+                      <Input id="paid-at" type="date" value={paidAt} max={today} onChange={(e) => setPaidAt(e.target.value)} className="h-10 w-auto" />
+                      {paidAt && paidAt !== date && (
+                        <span className="text-xs text-muted-foreground">
+                          Atendimento em {fmt(`${date}T00:00:00`, "dd/MM/yy")} · o valor entra no Financeiro em {fmt(`${paidAt}T00:00:00`, "dd/MM/yy")}.
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+
+          {askCpf && (
+            <div className="space-y-2.5 rounded-xl bg-ochre/10 px-3.5 py-3" role="status">
+              <p className="text-sm">
+                {clientMode === "new" ? "A nova cliente" : <strong>{selectedClient?.name}</strong>} não tem CPF no cadastro. Sem ele, a nota fiscal deste
+                atendimento não pode ser pedida.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  inputMode="numeric"
+                  autoComplete="off"
+                  value={formatCpf(cpf)}
+                  onChange={(e) => setCpf(cpfDigits(e.target.value))}
+                  placeholder="CPF: 000.000.000-00"
+                  aria-label="CPF da cliente"
+                  className="h-10 min-w-0 flex-1 basis-40 tabular-nums"
+                />
+                {cpfWhatsapp && (
+                  <a
+                    href={waLink(cpfWhatsapp, cpfRequestMessage(clientMode === "new" ? newName : selectedClient?.name ?? ""))}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex h-10 items-center gap-1.5 rounded-full bg-primary px-3.5 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+                  >
+                    <MessageCircle className="h-4 w-4" /> Pedir no WhatsApp
+                  </a>
+                )}
+              </div>
+              {cpf.length === 11 && !isValidCpf(cpf) && <p className="text-xs text-ochre">O CPF não confere. Veja se algum número foi digitado errado.</p>}
+            </div>
+          )}
+
+          {notesOpen ? (
+            <Field label="Observações">
+              <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Ex.: prefere música baixa" />
+            </Field>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setNotesOpen(true)}
+              className="inline-flex items-center gap-1 self-start rounded-full px-1 py-1 text-sm text-muted-foreground hover:text-primary"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Adicionar observação
+            </button>
+          )}
+
+          {editing && appointment?.paid && (
+            <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Check className="h-3.5 w-3.5" /> Pagamento registrado no Financeiro.
+            </p>
+          )}
+        </div>
       </div>
     </Sheet>
   );

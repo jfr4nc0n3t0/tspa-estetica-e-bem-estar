@@ -100,21 +100,11 @@ export default function Agenda() {
     [fromKey, toKey],
   );
 
-  // Vindo de Clientes (?cliente=ID) ou Leads (?lead=ID): abre um novo agendamento já preenchido
+  // Vindo da notificação de fim do dia (?pendentes=1): abre a lista de pendentes
   useEffect(() => {
-    const params = new URLSearchParams(search);
-    const clientId = params.get("cliente");
-    const leadId = params.get("lead");
-    // Vindo da notificação de fim do dia (?pendentes=1): abre a lista de pendentes
-    if (params.get("pendentes")) {
-      setPendingOpen(true);
-      navigate("/agenda", { replace: true });
-      return;
-    }
-    if (clientId || leadId) {
-      setSheet({ defaults: { clientId: clientId ?? undefined, leadId: leadId ?? undefined, giftId: params.get("vale") ?? undefined, date: toDateInput(day) } });
-      navigate("/agenda", { replace: true });
-    }
+    if (!new URLSearchParams(search).get("pendentes")) return;
+    setPendingOpen(true);
+    navigate("/agenda", { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search]);
 

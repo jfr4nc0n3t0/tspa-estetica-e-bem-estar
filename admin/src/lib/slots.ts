@@ -136,7 +136,7 @@ export function suggestionDays(date: string, today: string) {
 }
 
 /**
- * Melhores horários livres a partir do dia pedido, do mais indicado para o menos.
+ * Melhores horários livres a partir do dia pedido, em ordem de dia e hora.
  * `now` é o horário local ("2026-12-22T10:00:00").
  */
 export function suggestSlots(req: SlotRequest, appointments: Appointment[], settings: Settings, now: string, limit = 5): SlotSuggestion[] {
@@ -212,5 +212,7 @@ export function suggestSlots(req: SlotRequest, appointments: Appointment[], sett
     picked.push(s);
     if (picked.length === limit) break;
   }
+  // Escolhidas as melhores, mostra em ordem: do dia mais próximo ao mais distante, e por hora
+  picked.sort((a, b) => a.date.localeCompare(b.date) || a.start - b.start);
   return picked.map(({ start: _start, score: _score, ...s }) => s);
 }

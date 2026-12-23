@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { addDays, differenceInCalendarDays, parseISO } from "date-fns";
 import { CalendarPlus, Plus, Search } from "lucide-react";
-import { useLocation } from "wouter";
 import { formatServiceCounts, giftRemainingIds, giftUnscheduled, giftUserId } from "../lib/giftCards";
 import { useAppData } from "../lib/appData";
+import { useSchedule } from "../components/ScheduleProvider";
 import { Sheet } from "../components/Sheet";
 import { Button, ErrorBox, Input, Spinner, cx } from "../components/ui";
 import { brl, fmt, normalize, toDateInput } from "../lib/format";
@@ -36,7 +36,7 @@ export function GiftCardsSheet({ open, onClose, onChanged }: { open: boolean; on
   const [tab, setTab] = useState<Tab>("ativo");
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<GiftCardUsage | "new" | null>(null);
-  const [, navigate] = useLocation();
+  const schedule = useSchedule();
 
   const data = useLoad(
     async () => (open ? ((await run(supabase.from("gift_card_usage").select("*").eq("kind", "presente").order("expires_at").limit(500))) as GiftCardUsage[]) : null),
@@ -149,10 +149,7 @@ export function GiftCardsSheet({ open, onClose, onChanged }: { open: boolean; on
                       onOpen={() => setEditing(g)}
                       onSchedule={
                         giftUnscheduled(g) && giftUserId(g)
-                          ? () => {
-                              onClose();
-                              navigate(`/agenda?cliente=${giftUserId(g)}&vale=${g.id}`);
-                            }
+                          ? () => schedule({ clientId: giftUserId(g) ?? undefined, giftId: g.id }, reload)
                           : undefined
                       }
                     />

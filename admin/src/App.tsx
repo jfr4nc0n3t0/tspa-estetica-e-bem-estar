@@ -6,6 +6,7 @@ import { AppDataProvider } from "./lib/appData";
 import { ConfirmProvider } from "./components/Confirm";
 import { ToastProvider } from "./components/Toast";
 import { Layout } from "./components/Layout";
+import { ScheduleProvider } from "./components/ScheduleProvider";
 import { Spinner } from "./components/ui";
 import { Login, NewPassword, NoAccess, SetupNeeded } from "./pages/Auth";
 import Agenda from "./pages/Agenda";
@@ -59,24 +60,26 @@ function AuthGate() {
 
   return (
     <AppDataProvider email={session.user.email ?? ""}>
-      <Layout>
-        <Switch>
-          <Route path="/agenda" component={Agenda} />
-          <Route path="/financeiro" component={Financeiro} />
-          <Route path="/financeiro/notas" component={Notas} />
-          <Route path="/financeiro/pagos">
-            <Redirect to="/clientes?filtro=pagou" />
-          </Route>
-          <Route path="/clientes" component={Clientes} />
-          <Route path="/leads" component={Leads} />
-          <Route path="/mais" component={Mais} />
-          <Route path="/mais/mensagens" component={Mensagens} />
-          <Route path="/mais/analises" component={Analises} />
-          <Route>
-            <Redirect to="/agenda" />
-          </Route>
-        </Switch>
-      </Layout>
+      <ScheduleProvider>
+        <Layout>
+          <Switch>
+            <Route path="/agenda" component={Agenda} />
+            <Route path="/financeiro" component={Financeiro} />
+            <Route path="/financeiro/notas" component={Notas} />
+            <Route path="/financeiro/pagos">
+              <Redirect to="/clientes?filtro=pagou" />
+            </Route>
+            <Route path="/clientes" component={Clientes} />
+            <Route path="/leads" component={Leads} />
+            <Route path="/mais" component={Mais} />
+            <Route path="/mais/mensagens" component={Mensagens} />
+            <Route path="/mais/analises" component={Analises} />
+            <Route>
+              <Redirect to="/agenda" />
+            </Route>
+          </Switch>
+        </Layout>
+      </ScheduleProvider>
     </AppDataProvider>
   );
 }

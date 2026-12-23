@@ -5,6 +5,7 @@ import { useLocation, useSearch } from "wouter";
 import { DataList, type DataColumn } from "../components/DataList";
 import { Pagination } from "../components/Pagination";
 import { MenuOption, MenuSection, Popover } from "../components/Popover";
+import { useSchedule } from "../components/ScheduleProvider";
 import { Sheet } from "../components/Sheet";
 import { useConfirm } from "../components/Confirm";
 import { useToast } from "../components/Toast";
@@ -186,6 +187,12 @@ export default function Clientes() {
     } catch (err) {
       setError(friendlyError(err));
     }
+  }
+
+  /** Atualiza os números da ficha aberta (sem reabrir se ela já foi fechada) */
+  async function refreshSelected(id: string) {
+    const row = (await run(supabase.from("client_list").select("*").eq("id", id).single())) as ClientRow;
+    setSelected((current) => (current && current !== "new" && current.id === id ? row : current));
   }
 
   // Vindo de outra tela (?cliente=ID, ex.: atalho no vale-presente): abre a ficha dela
@@ -381,6 +388,7 @@ export default function Clientes() {
               items={paid.data.filter((i) => !debounced.trim() || normalize(i.name).includes(normalize(debounced.trim())) || (i.whatsapp ?? "").includes(debounced.replace(/\D/g, "") || "-"))}
               onOpen={openById}
               onReceive={() => setPrepaying(true)}
+              onScheduled={reloadAll}
             />
           )
         ) : error ? (
@@ -426,6 +434,7 @@ export default function Clientes() {
         onClose={() => setSelected(null)}
         onSaved={reloadAll}
         onOpenOther={openById}
+        onRefresh={refreshSelected}
       />
     </>
   );
@@ -516,16 +525,18 @@ function ClientSheet({
   onClose,
   onSaved,
   onOpenOther,
+  onRefresh,
 }: {
   client: ClientRow | null;
   open: boolean;
   onClose: () => void;
   onSaved: () => void;
   onOpenOther: (id: string) => void;
+  onRefresh: (id: string) => Promise<void>;
 }) {
   const toast = useToast();
   const confirm = useConfirm();
-  const [, navigate] = useLocation();
+  const schedule = useSchedule();
   const [tab, setTab] = useState<"dados" | "anamnese" | "pacotes" | "historico">("dados");
   const [form, setForm] = useState({
     name: "",
@@ -584,19 +595,33 @@ function ClientSheet({
       notes: client?.notes ?? "",
     });
     if (client) {
-      run(supabase.from("appointments").select(`*, invoice_months(invoice_number), invoice_files(${INVOICE_FILE_COLS})`).eq("client_id", client.id).order("starts_at", { ascending: false }))
-        .then((rows) => setHistory(rows as HistoryRow[]))
+      loadHistory(client.id)
         .catch((err) => setError(friendlyError(err)));
       loadPackages(client.id)
         .catch((err) => setError(friendlyError(err)));
       loadGifts(client.id)
         .catch((err) => setError(friendlyError(err)));
     }
-  }, [open, client]);
+    // Pela cliente, e não pelos dados dela: atualizar os números não apaga o que está sendo digitado
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, client?.id]);
 
   const duplicate = useClientDuplicate(form.name, form.whatsapp, client?.id ?? null, open);
   // Nome/WhatsApp mudaram? (editar outros campos de uma repetida antiga continua liberado)
   const identityChanged = !client || nameKey(form.name) !== nameKey(client.name) || phoneKey(form.whatsapp) !== phoneKey(client.whatsapp);
+
+  function loadHistory(clientId: string) {
+    return run(supabase.from("appointments").select(`*, invoice_months(invoice_number), invoice_files(${INVOICE_FILE_COLS})`).eq("client_id", clientId).order("starts_at", { ascending: false }))
+      .then((rows) => setHistory(rows as HistoryRow[]));
+  }
+
+  /** Agenda por cima da ficha; ao salvar, atualiza a ficha sem sair dela */
+  function scheduleClient(clientId: string, giftId?: string) {
+    schedule({ clientId, giftId }, () => {
+      Promise.all([onRefresh(clientId), loadHistory(clientId), loadPackages(clientId), loadGifts(clientId)]).catch((err) => setError(friendlyError(err)));
+      onSaved();
+    });
+  }
 
   function loadPackages(clientId: string) {
     return run(supabase.from("package_usage").select("*").eq("client_id", clientId).order("created_at", { ascending: false }))
@@ -796,7 +821,7 @@ function ClientSheet({
                 <span className="shrink-0 font-semibold tabular-nums">{brl(pendingGift.balance)}</span>
               </p>
               <p className="text-xs text-muted-foreground">ainda não agendou</p>
-              <Button size="sm" className="mt-2.5 h-10 w-full" onClick={() => navigate(`/agenda?cliente=${client.id}&vale=${pendingGift.id}`)}>
+              <Button size="sm" className="mt-2.5 h-10 w-full" onClick={() => scheduleClient(client.id, pendingGift.id)}>
                 <CalendarPlus className="h-4 w-4" /> Agendar o presente
               </Button>
             </div>
@@ -817,7 +842,7 @@ function ClientSheet({
                 <MessageCircle className="h-4 w-4" /> WhatsApp
               </a>
             )}
-            <Button variant="secondary" size="sm" className="h-10 flex-1" onClick={() => navigate(`/agenda?cliente=${client.id}`)}>
+            <Button variant="secondary" size="sm" className="h-10 flex-1" onClick={() => scheduleClient(client.id)}>
               <CalendarPlus className="h-4 w-4" /> Agendar
             </Button>
           </div>

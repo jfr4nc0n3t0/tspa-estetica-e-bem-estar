@@ -1,6 +1,6 @@
 import { addDays, differenceInCalendarDays, parseISO } from "date-fns";
-import { useLocation } from "wouter";
 import { Plus } from "lucide-react";
+import { useSchedule } from "../components/ScheduleProvider";
 import { Button, cx } from "../components/ui";
 import { brl, fmt, toDateInput } from "../lib/format";
 import { run, supabase } from "../lib/supabase";
@@ -82,8 +82,13 @@ export async function loadPaidUnscheduled(): Promise<PaidItem[]> {
 }
 
 /** Lista de quem pagou e ainda não agendou (Clientes → filtro "Pagou, falta agendar") */
-export function PaidList({ items, onOpen, onReceive }: { items: PaidItem[]; onOpen: (clientId: string) => void; onReceive: () => void }) {
-  const [, navigate] = useLocation();
+export function PaidList({ items, onOpen, onReceive, onScheduled }: {
+  items: PaidItem[];
+  onOpen: (clientId: string) => void;
+  onReceive: () => void;
+  onScheduled: () => void;
+}) {
+  const schedule = useSchedule();
   const total = items.reduce((s, i) => s + i.value, 0);
   const clients = new Set(items.map((i) => i.clientId)).size;
   const today = toDateInput(new Date());
@@ -125,7 +130,7 @@ export function PaidList({ items, onOpen, onReceive }: { items: PaidItem[]; onOp
                   <p className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-sm">
                     <button
                       type="button"
-                      onClick={() => navigate(`/agenda?cliente=${i.clientId}${i.giftId ? `&vale=${i.giftId}` : ""}`)}
+                      onClick={() => schedule({ clientId: i.clientId, giftId: i.giftId ?? undefined }, onScheduled)}
                       className="font-medium text-primary underline-offset-2 hover:underline"
                     >
                       Agendar

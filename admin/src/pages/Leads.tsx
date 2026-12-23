@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { formatDistanceToNow, parseISO } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { CalendarPlus, Check, ChevronDown, Flame, Info, MessageCircle, Plus, Search, SlidersHorizontal, Snowflake, Thermometer } from "lucide-react";
-import { useLocation } from "wouter";
 import { Kanban, type KanbanColumn } from "../components/Kanban";
 import { MenuOption, MenuSection, Popover } from "../components/Popover";
+import { useSchedule } from "../components/ScheduleProvider";
 import { Sheet } from "../components/Sheet";
 import { useConfirm } from "../components/Confirm";
 import { useToast } from "../components/Toast";
@@ -42,7 +42,7 @@ const COLUMNS: KanbanColumn<LeadStage>[] = [
 
 export default function Leads() {
   const toast = useToast();
-  const [, navigate] = useLocation();
+  const openSchedule = useSchedule();
   const [editing, setEditing] = useState<Lead | "new" | null>(null);
   const [search, setSearch] = useState("");
   const [show, setShow] = useState<Show>("todos");
@@ -126,7 +126,7 @@ export default function Leads() {
 
   /** Abre um agendamento já preenchido com o lead. Ele só vai para "Agendou" quando o agendamento for salvo. */
   function schedule(lead: Lead) {
-    navigate(`/agenda?lead=${lead.id}`);
+    openSchedule({ leadId: lead.id }, reload);
   }
 
   function move(lead: Lead, to: LeadStage) {
