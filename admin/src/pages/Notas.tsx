@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { addMonths, endOfMonth, endOfYear, startOfMonth, startOfYear, subMonths } from "date-fns";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
 import { CalendarDays, Check, ChevronLeft, Copy, Download, ExternalLink, Loader2, MessageCircle, Paperclip, Search, Send, Settings2, SlidersHorizontal } from "lucide-react";
 import { useConfirm } from "../components/Confirm";
 import { DataList, type DataColumn } from "../components/DataList";
@@ -11,6 +11,7 @@ import { Sheet } from "../components/Sheet";
 import { useToast } from "../components/Toast";
 import { Button, ErrorBox, Field, Input, PageHeader, Segmented, Spinner, cx } from "../components/ui";
 import { useAppData } from "../lib/appData";
+import { joinWords, missingForInvoice } from "../lib/clients";
 import { friendlyError } from "../lib/errors";
 import {
   brPhoneDigits,
@@ -21,9 +22,7 @@ import {
   formatAddress,
   formatBrPhone,
   formatCpf,
-  hasFullAddress,
   isValidBrPhone,
-  isValidCpf,
   maskBrPhoneInput,
   phone,
   toDateInput,
@@ -37,6 +36,7 @@ import {
   PAYMENT_LABEL,
   type Appointment,
   type AppointmentDeposit,
+  type Client,
   type ClientAddress,
   type ClientPackage,
   type GiftCard,
@@ -54,6 +54,7 @@ import {
   invoiceToClientMessage,
   waLink,
 } from "../lib/whatsapp";
+import { ClientFormSheet } from "./ClientFormSheet";
 
 type ClientInfo = { name: string; whatsapp: string | null; cpf: string | null } & ClientAddress;
 type DepositInfo = Pick<AppointmentDeposit, "id" | "amount" | "paid_at" | "invoice_status" | "invoice_number">;
@@ -409,8 +410,10 @@ export default function Notas() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [issuing, setIssuing] = useState<InvoiceItem | null>(null);
   const [issuingMonth, setIssuingMonth] = useState<InvoiceMonth | null>(null);
-  const [typingCpf, setTypingCpf] = useState<string | null>(null);
-  const [cpf, setCpf] = useState("");
+  const [, navigate] = useLocation();
+  /** Conferência antes de enviar, quando falta CPF ou endereço de alguém */
+  const [checking, setChecking] = useState(false);
+  const [completing, setCompleting] = useState<Client | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -572,20 +575,13 @@ export default function Notas() {
     }
   }
 
-  async function saveCpf(a: InvoiceItem) {
-    if (!isValidCpf(cpf)) return setError("O CPF não confere. Veja se algum número foi digitado errado.");
-    setBusy(true);
+  /** Abre o cadastro da cliente aqui mesmo, já no que falta para a nota */
+  async function completeClient(id: string) {
     setError(null);
     try {
-      await run(supabase.from("clients").update({ cpf }).eq("id", a.clientId));
-      setTypingCpf(null);
-      setCpf("");
-      await data.reload();
-      toast("CPF salvo na ficha da cliente.");
+      setCompleting((await run(supabase.from("clients").select("*").eq("id", id).single())) as Client);
     } catch (err) {
       setError(friendlyError(err));
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -596,24 +592,38 @@ export default function Notas() {
     } else setIssuing(a);
   }
 
+  /** Quem está no pedido e ainda não tem CPF ou endereço completo (uma vez por cliente) */
+  const incomplete = [...new Map(chosen.map((a) => [a.clientId, a])).values()].flatMap((a) => {
+    const missing = a.clients ? missingForInvoice(a.clients) : [];
+    return missing.length ? [{ id: a.clientId, name: a.clients!.name, noCpf: !a.clients!.cpf, missing }] : [];
+  });
   const sendDisabled = !accountantReady || chosen.length === 0 || busy;
 
   const showSend = tab === "pedir" && toRequest.length > 0;
-  const sendButton =
+  const sendButton = (inCheck = false) =>
     sendDisabled ? (
       <Button className="w-full px-5" disabled>
         <Send className="h-4 w-4" />
         {!accountantReady ? "Falta o WhatsApp do contador" : "Escolha os atendimentos"}
+      </Button>
+    ) : incomplete.length > 0 && !inCheck ? (
+      // Falta dado de alguém: mostra o que falta antes de abrir o WhatsApp
+      <Button className="w-full whitespace-nowrap px-5" onClick={() => setChecking(true)}>
+        <Send className="h-4 w-4" /> Enviar {chosen.length} ao contador
       </Button>
     ) : (
       <a
         href={waLink(accountant, message)}
         target="_blank"
         rel="noopener noreferrer"
-        onClick={markRequested}
+        onClick={() => {
+          // Depois do toque: o link precisa continuar na tela para abrir o WhatsApp
+          setTimeout(() => setChecking(false));
+          void markRequested();
+        }}
         className="flex h-11 w-full items-center justify-center gap-2 whitespace-nowrap rounded-full bg-primary px-5 text-sm font-medium text-primary-foreground hover:bg-primary/90"
       >
-        <Send className="h-4 w-4" /> Enviar {chosen.length} ao contador
+        <Send className="h-4 w-4" /> {inCheck && incomplete.length > 0 ? "Enviar assim mesmo" : `Enviar ${chosen.length} ao contador`}
       </a>
     );
 
@@ -775,7 +785,7 @@ export default function Notas() {
                   </p>
                   <div className="flex shrink-0 items-center gap-2">
                     {markButton}
-                    <div>{sendButton}</div>
+                    <div>{sendButton()}</div>
                   </div>
                 </div>
               )}
@@ -805,9 +815,7 @@ export default function Notas() {
                   <ul className="divide-y divide-border/70">
                   {pageRows.map((a) => {
                     const on = selected.has(a.key);
-                    const noCpf = !a.clients?.cpf;
-                    // Sem CPF a nota sai no nome da TSpa: o endereço dela não faz falta
-                    const noAddress = !noCpf && (a.clients ? !hasFullAddress(a.clients) : true);
+                    const missing = a.clients ? missingForInvoice(a.clients) : [];
                     return (
                       <li key={a.key} className="px-3.5 py-3">
                         <div className="flex items-start gap-3">
@@ -837,58 +845,27 @@ export default function Notas() {
                           </button>
                           <span className="shrink-0 tabular-nums">{brl(a.amount)}</span>
                         </div>
-                        {noAddress && (
-                          <p className="ml-8 mt-1 text-xs text-muted-foreground">
-                            {a.clients && formatAddress(a.clients) ? "Endereço incompleto" : "Sem endereço"} · complete na ficha da cliente
-                          </p>
-                        )}
-                        {noCpf && (
-                          <div className="ml-8 mt-2">
-                            {typingCpf === a.key ? (
-                              <div className="flex flex-wrap items-center gap-2">
-                                <Input
-                                  autoFocus
-                                  inputMode="numeric"
-                                  autoComplete="off"
-                                  value={formatCpf(cpf)}
-                                  onChange={(e) => setCpf(cpfDigits(e.target.value))}
-                                  placeholder="000.000.000-00"
-                                  aria-label={`CPF de ${a.clients?.name ?? "cliente"}`}
-                                  className="h-9 min-w-0 flex-1 basis-36 tabular-nums"
-                                />
-                                <Button size="sm" onClick={() => saveCpf(a)} loading={busy} disabled={cpf.length !== 11}>
-                                  Salvar
-                                </Button>
-                                <Button size="sm" variant="ghost" onClick={() => setTypingCpf(null)}>
-                                  Cancelar
-                                </Button>
-                              </div>
-                            ) : (
-                              <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                                <span className="text-ochre">Sem CPF · sai no nome de {settings.month_invoice_name}</span>
-                                <button
-                                  type="button"
-                                  className="font-medium text-primary hover:underline"
-                                  onClick={() => {
-                                    setTypingCpf(a.key);
-                                    setCpf("");
-                                    setError(null);
-                                  }}
+                        {missing.length > 0 && (
+                          <div className="ml-8 mt-1.5 text-sm">
+                            <p className="text-ochre">
+                              Falta {joinWords(missing)}
+                              {!a.clients?.cpf && ` · sai no nome de ${settings.month_invoice_name}`}
+                            </p>
+                            <p className="flex flex-wrap gap-x-4">
+                              <button type="button" className="h-9 font-medium text-primary hover:underline" onClick={() => completeClient(a.clientId)}>
+                                Completar cadastro
+                              </button>
+                              {!a.clients?.cpf && a.clients?.whatsapp && (
+                                <a
+                                  href={waLink(a.clients.whatsapp, cpfRequestMessage(a.clients.name))}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex h-9 items-center gap-1 font-medium text-primary hover:underline"
                                 >
-                                  Digitar
-                                </button>
-                                {a.clients?.whatsapp && (
-                                  <a
-                                    href={waLink(a.clients.whatsapp, cpfRequestMessage(a.clients.name))}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
-                                  >
-                                    <MessageCircle className="h-3.5 w-3.5" /> Pedir no WhatsApp
-                                  </a>
-                                )}
-                              </p>
-                            )}
+                                  <MessageCircle className="h-3.5 w-3.5" /> Pedir CPF no WhatsApp
+                                </a>
+                              )}
+                            </p>
                           </div>
                         )}
                       </li>
@@ -925,9 +902,43 @@ export default function Notas() {
       {/* Celular: enviar ao contador fica fixo acima da barra de baixo */}
       {showSend && (
         <div className="fixed inset-x-0 bottom-[calc(4.6rem+env(safe-area-inset-bottom))] z-30 px-4 md:hidden">
-          <div className="mx-auto max-w-lg rounded-full shadow-lg shadow-forest/25">{sendButton}</div>
+          <div className="mx-auto max-w-lg rounded-full shadow-lg shadow-forest/25">{sendButton()}</div>
         </div>
       )}
+
+      <Sheet open={checking} onClose={() => setChecking(false)} title="Antes de pedir a nota" footer={sendButton(true)}>
+        {incomplete.length === 0 ? (
+          <p className="flex items-center gap-2 text-sm"><Check className="h-4 w-4 text-primary" /> Tudo preenchido. Pode enviar ao contador.</p>
+        ) : (
+          <>
+            <p className="text-sm text-muted-foreground">
+              Para a nota sair no nome da cliente, o contador precisa do CPF e do endereço completo.
+            </p>
+            <ul className="mt-4 divide-y divide-border/70 rounded-2xl border border-border/80 bg-card">
+              {incomplete.map((c) => (
+                <li key={c.id} className="flex items-center gap-3 py-3 pl-4 pr-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="font-medium">{c.name}</p>
+                    <p className="text-sm text-ochre">Falta {joinWords(c.missing)}</p>
+                    {c.noCpf && <p className="text-sm text-muted-foreground">Sem CPF, sai no nome de {settings.month_invoice_name}</p>}
+                  </div>
+                  <button type="button" onClick={() => completeClient(c.id)} aria-label={`Completar o cadastro de ${c.name}`} className="h-11 shrink-0 rounded-full px-3 text-sm font-medium text-primary hover:bg-primary/10">
+                    Completar
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </Sheet>
+      <ClientFormSheet
+        client={completing}
+        section={completing ? "cadastro" : null}
+        forInvoice
+        onClose={() => setCompleting(null)}
+        onSaved={() => data.reload()}
+        onOpenOther={(id) => navigate(`/clientes/${id}`)}
+      />
 
       <InvoiceSettingsSheet
         open={settingsOpen}

@@ -11,6 +11,7 @@ import { useLoad } from "../lib/hooks";
 import { run, supabase } from "../lib/supabase";
 import type { GiftCardUsage } from "../lib/types";
 import { GiftCardSheet } from "./GiftCardSheet";
+import { GiftDetailsSheet } from "./GiftDetailsSheet";
 
 type Tab = "ativo" | "vencido" | "usado";
 
@@ -35,7 +36,7 @@ export async function loadGiftSummary() {
 export function GiftCardsSheet({ open, onClose, onChanged }: { open: boolean; onClose: () => void; onChanged: () => void }) {
   const [tab, setTab] = useState<Tab>("ativo");
   const [query, setQuery] = useState("");
-  const [editing, setEditing] = useState<GiftCardUsage | "new" | null>(null);
+  const [selected, setSelected] = useState<GiftCardUsage | "new" | null>(null);
   const schedule = useSchedule();
 
   const data = useLoad(
@@ -77,7 +78,7 @@ export function GiftCardsSheet({ open, onClose, onChanged }: { open: boolean; on
         onClose={onClose}
         title="Vales-presente"
         footer={
-          <Button className="w-full" onClick={() => setEditing("new")}>
+          <Button className="w-full" onClick={() => setSelected("new")}>
             <Plus className="h-4 w-4" /> Vender vale-presente
           </Button>
         }
@@ -146,7 +147,7 @@ export function GiftCardsSheet({ open, onClose, onChanged }: { open: boolean; on
                   <li key={g.id}>
                     <GiftItem
                       g={g}
-                      onOpen={() => setEditing(g)}
+                      onOpen={() => setSelected(g)}
                       onSchedule={
                         giftUnscheduled(g) && giftUserId(g)
                           ? () => schedule({ clientId: giftUserId(g) ?? undefined, giftId: g.id }, reload)
@@ -158,13 +159,14 @@ export function GiftCardsSheet({ open, onClose, onChanged }: { open: boolean; on
               </ul>
             )}
             {tab === "vencido" && list.length > 0 && (
-              <p className="text-xs text-muted-foreground">Para prorrogar, abra o vale e mude a data do presente.</p>
+              <p className="text-xs text-muted-foreground">Para prorrogar, abra o vale e mude a validade.</p>
             )}
           </div>
         )}
       </Sheet>
 
-      <GiftCardSheet open={editing !== null} onClose={() => setEditing(null)} onSaved={reload} gift={editing === "new" ? null : editing} />
+      <GiftCardSheet open={selected === "new"} onClose={() => setSelected(null)} onSaved={reload} gift={null} />
+      <GiftDetailsSheet gift={selected === "new" ? null : selected} onClose={() => setSelected(null)} onChanged={reload} />
     </>
   );
 }
@@ -216,7 +218,7 @@ function GiftItem({ g, onOpen, onSchedule }: { g: GiftCardUsage; onOpen: () => v
               {g.recipient_name && g.recipient_name !== g.buyer_name
                 ? ` → ${g.recipient_name}`
                 : g.shared
-                  ? " → para distribuir"
+                  ? " → para várias pessoas"
                   : ""}
             </span>
             <span className="block truncate text-xs text-muted-foreground">{g.description === "Valor livre" ? "Um valor" : g.description}</span>

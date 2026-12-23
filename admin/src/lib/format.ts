@@ -150,10 +150,6 @@ export function formatAddress(a: AddressParts) {
   return [street, a.address_district, city, cep].filter(Boolean).join(" · ");
 }
 
-export function hasFullAddress(a: AddressParts) {
-  return Boolean(a.address_cep && a.address_street && a.address_number && a.address_city && a.address_state);
-}
-
 /* ---------- Telefone brasileiro: máscara e validação (igual a shared/phone.ts do site) ---------- */
 
 /** Só os números: tira o +55 do país e o 0 da frente (máximo 11 números: DDD + celular) */

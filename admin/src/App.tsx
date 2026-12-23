@@ -69,7 +69,7 @@ function AuthGate() {
             <Route path="/financeiro/pagos">
               <Redirect to="/clientes?filtro=pagou" />
             </Route>
-            <Route path="/clientes" component={Clientes} />
+            <Route path="/clientes/:id?" component={Clientes} />
             <Route path="/leads" component={Leads} />
             <Route path="/mais" component={Mais} />
             <Route path="/mais/mensagens" component={Mensagens} />

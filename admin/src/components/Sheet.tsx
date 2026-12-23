@@ -9,13 +9,15 @@ const openSheets: object[] = [];
  * Painel que sobe de baixo no celular e vira janela central no computador.
  * `wide`: formulário grande. Tela cheia no celular e janela larga no computador, com o conteúdo cuidando das próprias margens.
  */
-export function Sheet({ open, onClose, title, children, footer, wide }: {
+export function Sheet({ open, onClose, title, children, footer, wide, actions }: {
   open: boolean;
   onClose: () => void;
   title: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
   wide?: boolean;
+  /** Ao lado do X (ex.: menu “···”) */
+  actions?: ReactNode;
 }) {
   const id = useRef({}).current;
   useEffect(() => {
@@ -55,9 +57,12 @@ export function Sheet({ open, onClose, title, children, footer, wide }: {
           style={wide ? { paddingTop: "max(1rem, env(safe-area-inset-top))" } : undefined}
         >
           <h2 className="font-serif text-2xl font-medium leading-tight">{title}</h2>
-          <button type="button" onClick={onClose} aria-label="Fechar" className="grid h-9 w-9 place-items-center rounded-full text-muted-foreground hover:bg-muted">
-            <X className="h-5 w-5" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            {actions}
+            <button type="button" onClick={onClose} aria-label="Fechar" className="grid h-9 w-9 place-items-center rounded-full text-muted-foreground hover:bg-muted">
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
         <div className={cx("min-h-0 flex-1 overflow-y-auto", !wide && "px-5 py-5")}>{children}</div>
         {footer && (

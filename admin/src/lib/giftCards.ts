@@ -1,6 +1,11 @@
 import { nameKey } from "./format";
 import type { GiftCardUsage, Service } from "./types";
 
+/** Descrição do vale (e do crédito) que é só um valor, sem cuidados */
+export const FREE_VALUE = "Valor livre";
+export const CREDIT_VALUE = "Crédito";
+export const giftIsValue = (g: Pick<GiftCardUsage, "description">) => g.description === FREE_VALUE || g.description === CREDIT_VALUE;
+
 /**
  * Cuidados do vale, com repetição (2× Massagem = o id duas vezes): os guardados, ou
  * (vale antigo) os nomes da descrição que existem no cadastro ("2× Massagem + Head Spa").

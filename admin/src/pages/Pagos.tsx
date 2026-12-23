@@ -2,6 +2,7 @@ import { addDays, differenceInCalendarDays, parseISO } from "date-fns";
 import { Plus } from "lucide-react";
 import { useSchedule } from "../components/ScheduleProvider";
 import { Button, cx } from "../components/ui";
+import { EXPIRING_DAYS } from "../lib/clients";
 import { brl, fmt, toDateInput } from "../lib/format";
 import { run, supabase } from "../lib/supabase";
 import type { GiftCardUsage, PackageUsage, Service } from "../lib/types";
@@ -25,8 +26,6 @@ export type PaidItem = {
   giftId: string | null; // crédito: abre o agendamento já usando
   message: string;
 };
-
-export const EXPIRING_DAYS = 30;
 
 export async function loadPaidUnscheduled(): Promise<PaidItem[]> {
   const [packages, credits, services] = await Promise.all([
