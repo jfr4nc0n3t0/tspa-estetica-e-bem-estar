@@ -468,7 +468,7 @@ alter table public.appointments add column if not exists gift_amount numeric(10,
 create index if not exists appointments_gift_idx on public.appointments (gift_card_id);
 alter table public.appointments drop constraint if exists appointments_payment_method_check;
 alter table public.appointments add constraint appointments_payment_method_check
-  check (payment_method in ('pix', 'credito', 'debito', 'dinheiro', 'pacote', 'vale'));
+  check (payment_method in ('pix', 'credito', 'debito', 'dinheiro', 'pacote', 'vale', 'fora'));
 
 -- A venda do vale vira uma entrada no Financeiro (some se o vale for excluído)
 alter table public.transactions add column if not exists gift_card_id uuid unique references public.gift_cards (id) on delete cascade;
@@ -625,7 +625,7 @@ alter table public.appointments add column if not exists paid_at date;
 -- Pagos antigos: mesma data da entrada que já existe (nenhum mês passado muda de valor)
 update public.appointments a
 set paid_at = coalesce((select t.date from public.transactions t where t.appointment_id = a.id), a.starts_at::date)
-where a.paid and a.paid_at is null;
+where a.paid and a.paid_at is null and a.payment_method is distinct from 'fora';
 
 -- Preenche/limpa paid_at antes de salvar:
 --   • não pago → sem data
@@ -660,6 +660,16 @@ begin
   if new.payment_method = 'vale' or (new.package_id is not null and new.payment_method = 'pacote') then
     new.payment_method := null;
     new.paid := false;
+  end if;
+  -- Recebido fora do spa (conta pessoal): quitado só na agenda, sem data de caixa (não entra no Financeiro nem em Notas)
+  if new.payment_method = 'fora' then
+    if new.invoice_status is not null then
+      raise exception 'Esse atendimento já tem nota pedida ou emitida. Volte a nota para “A pedir” em Notas fiscais antes de marcar como recebido fora do spa.'
+        using errcode = 'P0001';
+    end if;
+    new.paid := true;
+    new.paid_at := null;
+    return new;
   end if;
   if not new.paid then
     new.paid_at := null;
@@ -1695,7 +1705,7 @@ declare
   from_package numeric := case when new.package_id is null then 0 else coalesce(new.package_amount, new.price) end;
   due numeric := new.price - coalesce(new.gift_amount, 0) - from_package - deposit;
 begin
-  if new.paid and new.status <> 'cancelado' and due > 0 then
+  if new.paid and new.status <> 'cancelado' and due > 0 and new.payment_method is distinct from 'fora' then
     select name into client_name from public.clients where id = new.client_id;
     insert into public.transactions
       (kind, category, description, amount, date, payment_method, appointment_id, is_sample)

@@ -1,7 +1,10 @@
 export type Status = "agendado" | "confirmado" | "concluido" | "faltou" | "cancelado";
 export type PaymentMethod = "pix" | "credito" | "debito" | "dinheiro" | "pacote";
-/** Forma de pagamento de um atendimento: as do caixa + "vale" (pago todo com vale-presente, sem entrada nova) */
-export type AppointmentPayment = PaymentMethod | "vale";
+/**
+ * Forma de pagamento de um atendimento: as do caixa + "vale" (pago todo com vale-presente, sem entrada nova)
+ * + "fora" (recebido fora do spa: quitado só na agenda, sem Financeiro nem nota)
+ */
+export type AppointmentPayment = PaymentMethod | "vale" | "fora";
 export type LeadStage = "novo" | "em_contato" | "agendou" | "perdido";
 export type LeadSource = "instagram" | "whatsapp" | "indicacao" | "google" | "site" | "outro";
 export type Pressure = "leve" | "media" | "firme";
@@ -343,7 +346,7 @@ export const packageCovered = (a: Pick<Appointment, "price" | "package_id" | "pa
 export const amountDue = (a: Pick<Appointment, "price" | "gift_amount" | "package_id" | "package_amount"> & { deposit?: number }) =>
   Math.max(0, Number(a.price) - Number(a.gift_amount ?? 0) - packageCovered(a) - Number(a.deposit ?? 0));
 
-export const APPOINTMENT_PAYMENT_LABEL: Record<AppointmentPayment, string> = { ...PAYMENT_LABEL, vale: "Vale-presente" };
+export const APPOINTMENT_PAYMENT_LABEL: Record<AppointmentPayment, string> = { ...PAYMENT_LABEL, vale: "Vale-presente", fora: "Conta pessoal (fora do spa)" };
 
 export const STAGE_LABEL: Record<LeadStage, string> = {
   novo: "Novos",

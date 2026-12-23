@@ -70,7 +70,7 @@ type GiftRow = GiftCard & { buyer: ClientInfo | null; invoice_files: InvoiceFile
 type PackageRow = ClientPackage & { clients: ClientInfo | null; invoice_files: InvoiceFile | null };
 type DepositRow = AppointmentDeposit & {
   invoice_files: InvoiceFile | null;
-  appointments: (Pick<Appointment, "id" | "client_id" | "service_name" | "starts_at" | "status" | "price" | "gift_amount" | "package_id" | "package_amount" | "paid" | "paid_at"> & { clients: ClientInfo | null }) | null;
+  appointments: (Pick<Appointment, "id" | "client_id" | "service_name" | "starts_at" | "status" | "price" | "gift_amount" | "package_id" | "package_amount" | "payment_method" | "paid" | "paid_at"> & { clients: ClientInfo | null }) | null;
 };
 
 /** Tabela de onde vem cada item de nota */
@@ -285,8 +285,8 @@ async function loadInvoiceItems(since: string, mode: Settings["deposit_invoice"]
     // Atendimento pago todo com vale (ou vale + sinal) não tem nota própria
     .filter((i) => i.invoice_status || i.amount > 0);
   const deps = deposits
-    // Uma nota só ao quitar: o sinal entra no total do atendimento (a não ser que o atendimento tenha sido cancelado)
-    .filter((d) => depositSeparate(d, mode) || d.appointments?.status === "cancelado")
+    // Uma nota só ao quitar: o sinal entra no total do atendimento (a não ser que ele tenha sido cancelado ou o resto recebido fora do spa)
+    .filter((d) => depositSeparate(d, mode) || d.appointments?.status === "cancelado" || d.appointments?.payment_method === "fora")
     .map(fromDeposit);
   return [...appts, ...deps, ...gifts.map(fromGift), ...packages.map(fromPackage)].sort((x, y) => x.date.localeCompare(y.date));
 }

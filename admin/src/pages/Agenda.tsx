@@ -21,7 +21,7 @@ import { useLoad } from "../lib/hooks";
 import { isPending, useNowTs } from "../lib/pending";
 import { gridEnd, slotTimes, SLOT_MINUTES } from "../lib/slots";
 import { run, supabase } from "../lib/supabase";
-import { ACTIVE_STATUSES, STATUS_LABEL, depositOf, packageCovered, type Appointment, type Settings, type Status } from "../lib/types";
+import { ACTIVE_STATUSES, STATUS_LABEL, amountDue, depositOf, packageCovered, type Appointment, type Settings, type Status } from "../lib/types";
 import { AppointmentSheet, type AppointmentDefaults } from "./AppointmentSheet";
 import { PendingSheet } from "./PendingSheet";
 import { expiringSoon, loadPaidUnscheduled } from "./Pagos";
@@ -129,7 +129,8 @@ export default function Agenda() {
     .filter((a) => a.needs_professional)
     .reduce((sum, a) => sum + durationBetween(a.starts_at, a.ends_at), 0);
   const occupancy = openMinutes > 0 ? Math.round((professionalMinutes / openMinutes) * 100) : 0;
-  const expected = active.reduce((sum, a) => sum + Number(a.price), 0);
+  // Recebido fora do spa não conta: não é dinheiro do caixa
+  const expected = active.reduce((sum, a) => sum + Number(a.price) - (a.payment_method === "fora" ? amountDue({ ...a, deposit: depositOf(a) }) : 0), 0);
   // Parte que já entrou no caixa antes (venda do vale ou do pacote, sinal): não é dinheiro a receber
   const prepaid = active.reduce(
     (sum, a) => sum + Math.min(packageCovered(a) + Number(a.gift_amount ?? 0) + depositOf(a), Number(a.price)),
@@ -452,7 +453,7 @@ function WeekGrid({ weekStart, settings, appointments, onSlot, onOpen, onDay }: 
                     <span className="block font-semibold tabular-nums">
                       {fmt(a.starts_at, "HH:mm")}
                       {split && <span className="ml-1 font-normal opacity-70">S{a.room}</span>}
-                      {a.paid && <Banknote className="ml-0.5 inline h-3 w-3 text-primary" aria-label="Pago" />}
+                      <PaidIcon a={a} className="ml-0.5 inline h-3 w-3" />
                     </span>
                     <span className="block truncate font-semibold">{a.clients?.name ?? "Cliente"}</span>
                     <span className="block truncate opacity-80">{a.service_name}</span>
@@ -510,7 +511,7 @@ function WeekList({ weekStart, appointments, onOpen, onDay }: {
                       </span>
                       <span className="flex shrink-0 flex-col items-end gap-0.5 text-xs">
                         <StatusLine status={shown(a, now)} />
-                        {a.paid && <Banknote className="h-3.5 w-3.5 text-primary" aria-label="Pago" />}
+                        <PaidIcon a={a} className="h-3.5 w-3.5" />
                       </span>
                     </button>
                   </li>
@@ -749,7 +750,7 @@ function DayGrid({ day, settings, appointments, onSlot, onOpen }: {
                     >
                       <span className="flex items-center gap-1 font-semibold tabular-nums">
                         {fmt(a.starts_at, "HH:mm")}–{fmt(a.ends_at, "HH:mm")}
-                        {a.paid && <Banknote className="h-3.5 w-3.5 text-primary" aria-label="Pago" />}
+                        <PaidIcon a={a} className="h-3.5 w-3.5" />
                         {!a.needs_professional && <Droplets className="h-3.5 w-3.5" aria-label="Não precisa de profissional" />}
                       </span>
                       <span className="block truncate text-[0.8rem] font-semibold">{a.clients?.name ?? "Cliente"}</span>
@@ -772,4 +773,11 @@ function DayGrid({ day, settings, appointments, onSlot, onOpen }: {
       </div>
     </Card>
   );
+}
+
+/** Pago (verde) ou recebido fora do spa (apagado: não está no Financeiro) */
+function PaidIcon({ a, className }: { a: Appointment; className: string }) {
+  if (!a.paid) return null;
+  const outside = a.payment_method === "fora";
+  return <Banknote className={cx(className, outside ? "text-muted-foreground" : "text-primary")} aria-label={outside ? "Recebido fora do spa" : "Pago"} />;
 }

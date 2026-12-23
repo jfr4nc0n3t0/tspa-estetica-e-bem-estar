@@ -15,6 +15,7 @@ import { nowTs, OPEN_STATUSES } from "../lib/pending";
 import { buildRange, findConflict, slotTimes, type SlotSuggestion } from "../lib/slots";
 import { run, supabase } from "../lib/supabase";
 import {
+  APPOINTMENT_PAYMENT_LABEL,
   PAYMENT_LABEL,
   PRESSURE_LABEL,
   STATUS_LABEL,
@@ -78,7 +79,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
   const [room, setRoom] = useState<1 | 2>(1);
   const [price, setPrice] = useState("0");
   const [status, setStatus] = useState<Status>("agendado");
-  const [payment, setPayment] = useState<PaymentMethod | "">("");
+  const [payment, setPayment] = useState<PaymentMethod | "fora" | "">("");
   const [review, setReview] = useState<{ asked: string | null; done: string | null }>({ asked: null, done: null });
   const [paid, setPaid] = useState(false);
   const [paidAt, setPaidAt] = useState("");
@@ -147,7 +148,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
       // Todo pago no pacote ou no vale: se depois sobrar um resto, ele começa "a receber"
       const prepaid = appointment.payment_method === "vale" || (Boolean(appointment.package_id) && packageCovered(appointment) >= Number(appointment.price));
       setPayment(prepaid || appointment.payment_method === "vale" ? "" : appointment.payment_method ?? "");
-      setPaid(appointment.paid && !prepaid);
+      setPaid(appointment.paid && !prepaid && appointment.payment_method !== "fora");
       setPaidAt(prepaid ? "" : appointment.paid_at ?? "");
       setPackageId(appointment.package_id ?? null);
       setPackageTouched(true);
@@ -415,6 +416,8 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
   const depositNum = hasDeposit ? Number(depositAmount.replace(",", ".")) || 0 : 0;
   /** O que falta receber depois do vale e do sinal */
   const restDue = Math.max(0, dueNow - depositNum);
+  /** Recebido fora do spa (conta pessoal): quitado só na agenda */
+  const outside = payment === "fora" && !packageCoversAll && !giftCoversAll;
 
   /** O que mostrar no rodapé e na linha "Pagamento" */
   const total = packageCoversAll
@@ -425,6 +428,8 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
         ? { label: "Valor", value: priceNum }
         : paid
           ? { label: "Pago", value: dueNow }
+          : outside
+          ? { label: "Recebido fora do spa", value: restDue }
           : { label: hasDeposit || giftNum > 0 || packageNum > 0 ? "Falta receber" : "A receber", value: restDue };
 
   // Nota fiscal: concluído e pago, mas a cliente não tem CPF no cadastro
@@ -711,7 +716,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
         gift_card_id: usingGift ? usingGift.id : null,
         gift_amount: usingGift ? giftNum : 0,
         payment_method: packageCoversAll ? "pacote" : giftCoversAll ? "vale" : payment || null,
-        paid: packageCoversAll || giftCoversAll ? true : paid,
+        paid: packageCoversAll || giftCoversAll || outside ? true : paid,
         paid_at: packageCoversAll || giftCoversAll ? null : paid ? paidAt || null : null,
         notes: notes.trim() || null,
       };
@@ -1143,7 +1148,16 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
                 </Field>
                 {!packageCoversAll && !giftCoversAll && (
                   <Field label={usingPackage || usingGift || hasDeposit ? "Forma do restante" : "Forma"} hint={usingPackage || usingGift || hasDeposit ? `Restante: ${brl(restDue)}` : undefined}>
-                    <Select value={payment} onChange={(e) => setPayment(e.target.value as PaymentMethod | "")}>
+                    <Select
+                      value={payment}
+                      onChange={(e) => {
+                        setPayment(e.target.value as PaymentMethod | "fora" | "");
+                        if (e.target.value === "fora") {
+                          setPaid(false);
+                          setPaidAt("");
+                        }
+                      }}
+                    >
                       <option value="">A definir</option>
                       {/* "Pacote" só aparece em atendimentos antigos que já usavam; os novos usam o controle de pacotes */}
                       {(Object.keys(PAYMENT_LABEL) as PaymentMethod[])
@@ -1153,6 +1167,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
                             {PAYMENT_LABEL[p]}
                           </option>
                         ))}
+                      <option value="fora">{APPOINTMENT_PAYMENT_LABEL.fora}</option>
                     </Select>
                   </Field>
                 )}
@@ -1224,7 +1239,13 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
                   )}
                 </div>
               )}
-              {!packageCoversAll && !giftCoversAll && (
+              {outside && (
+                <p className="rounded-xl bg-muted/60 px-4 py-3 text-sm" role="status">
+                  <strong className="font-medium">{brl(restDue)} recebidos fora do spa.</strong>{" "}
+                  <span className="text-muted-foreground">Fica quitado só na agenda: não entra no Financeiro nem em Notas fiscais.</span>
+                </p>
+              )}
+              {!packageCoversAll && !giftCoversAll && !outside && (
                 <div className="rounded-xl bg-muted/60 px-4 py-3">
                   <Switch
                     checked={paid}
@@ -1305,7 +1326,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
             </button>
           )}
 
-          {editing && appointment?.paid && (
+          {editing && appointment?.paid && appointment.payment_method !== "fora" && (
             <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <Check className="h-3.5 w-3.5" /> Pagamento registrado no Financeiro.
             </p>

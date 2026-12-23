@@ -21,6 +21,7 @@ import {
   INCOME_CATEGORIES,
   amountDue,
   depositOf,
+  APPOINTMENT_PAYMENT_LABEL,
   PAYMENT_LABEL,
   type Appointment,
   type PaymentMethod,
@@ -1003,7 +1004,7 @@ function RecurringSheet({ item, onClose, onSaved }: { item: RecurringExpense | n
 
 function ReceiveSheet({ appointment, onClose, onSaved }: { appointment: Appointment | null; onClose: () => void; onSaved: () => void }) {
   const toast = useToast();
-  const [payment, setPayment] = useState<PaymentMethod>("pix");
+  const [payment, setPayment] = useState<PaymentMethod | "fora">("pix");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -1017,7 +1018,7 @@ function ReceiveSheet({ appointment, onClose, onSaved }: { appointment: Appointm
     setSaving(true);
     try {
       await run(supabase.from("appointments").update({ paid: true, payment_method: payment }).eq("id", appointment.id));
-      toast("Pagamento registrado.");
+      toast(payment === "fora" ? "Quitado na agenda. Não entrou no Financeiro." : "Pagamento registrado.");
       onSaved();
       onClose();
     } catch (err) {
@@ -1040,10 +1041,16 @@ function ReceiveSheet({ appointment, onClose, onSaved }: { appointment: Appointm
             {appointment.clients?.name} · {appointment.service_name} · {fmt(appointment.starts_at, "dd/MM")}
           </p>
           <Field label="Forma de pagamento">
-            <Select value={payment} onChange={(e) => setPayment(e.target.value as PaymentMethod)}>
+            <Select value={payment} onChange={(e) => setPayment(e.target.value as PaymentMethod | "fora")}>
               {(Object.keys(PAYMENT_LABEL) as PaymentMethod[]).map((p) => <option key={p} value={p}>{PAYMENT_LABEL[p]}</option>)}
+              <option value="fora">{APPOINTMENT_PAYMENT_LABEL.fora}</option>
             </Select>
           </Field>
+          {payment === "fora" && (
+            <p className="text-sm text-muted-foreground" role="status">
+              Sai do “Para fazer” e fica quitado só na agenda: não entra no Financeiro nem em Notas fiscais.
+            </p>
+          )}
           {error && <p className="rounded-xl bg-danger/10 px-3.5 py-3 text-sm text-danger">{error}</p>}
         </div>
       )}

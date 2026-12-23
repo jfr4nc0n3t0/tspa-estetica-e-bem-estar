@@ -13,6 +13,7 @@ export function friendlyError(err: unknown): string {
   if (e.code === "23505" && msg.includes("clients_name_unique")) return "Já existe uma cliente com esse nome. Se for outra pessoa, inclua o sobrenome.";
   if (e.code === "23503") return "Este registro está ligado a outros dados e não pode ser removido.";
   if (msg.includes("professional_required")) return "Escolha a profissional deste atendimento.";
+  if (msg.includes("appointments_payment_method_check")) return "Essa forma de pagamento ainda não foi criada no banco. Rode o SQL indicado no Supabase e tente de novo.";
   if (e.code === "23514") return "Algum campo está com valor inválido. Confira e tente de novo.";
   if (e.code === "42501" || msg.includes("row-level security")) {
     return "Sem permissão. Confira se o seu e-mail está cadastrado como dona no Supabase.";

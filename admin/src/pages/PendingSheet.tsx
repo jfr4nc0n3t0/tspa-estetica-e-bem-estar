@@ -8,7 +8,7 @@ import { useAppData } from "../lib/appData";
 import { friendlyError } from "../lib/errors";
 import { brl, fmt } from "../lib/format";
 import { run, supabase } from "../lib/supabase";
-import { PAYMENT_LABEL, amountDue, type Appointment, type PaymentMethod, type Status } from "../lib/types";
+import { PAYMENT_LABEL, amountDue, type Appointment, type AppointmentPayment, type PaymentMethod, type Status } from "../lib/types";
 
 /** "Hoje, 10:00" · "Ontem, 16:30" · "Seg, 24/11 às 09:00" */
 function whenLabel(startsAt: string) {
@@ -38,7 +38,7 @@ export function PendingSheet({ open, onClose, onChanged, onOpenAppointment }: {
   const [payingId, setPayingId] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
 
-  async function resolve(a: Appointment, status: Status, payment?: PaymentMethod | null) {
+  async function resolve(a: Appointment, status: Status, payment?: AppointmentPayment | null) {
     setSavingId(a.id);
     try {
       const patch: Partial<Appointment> = { status };
@@ -50,7 +50,9 @@ export function PendingSheet({ open, onClose, onChanged, onOpenAppointment }: {
       const first = a.clients?.name?.split(" ")[0] ?? "Cliente";
       toast(
         status === "concluido"
-          ? patch.paid
+          ? payment === "fora"
+            ? `${first}: concluído, recebido fora do spa.`
+            : patch.paid
             ? `${first}: concluído e pago.`
             : a.paid
               ? `${first}: concluído.`
@@ -146,6 +148,14 @@ export function PendingSheet({ open, onClose, onChanged, onOpenAppointment }: {
                             {PAYMENT_LABEL[p]}
                           </button>
                         ))}
+                        <button
+                          type="button"
+                          onClick={() => resolve(a, "concluido", "fora")}
+                          title="Recebido fora do spa: não entra no Financeiro"
+                          className="h-8 rounded-full border border-dashed border-input bg-card px-3 text-sm font-medium hover:border-primary hover:text-primary"
+                        >
+                          Conta pessoal
+                        </button>
                         <button
                           type="button"
                           onClick={() => resolve(a, "concluido", null)}

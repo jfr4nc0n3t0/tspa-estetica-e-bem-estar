@@ -338,7 +338,7 @@ function ClientDetails({ client, reload, openGifts, paid, onChanged, onDeleted, 
                         <div className="text-right">
                           <p className="tabular-nums">{brl(a.price)}</p>
                           <p className={cx("text-xs", a.status === "concluido" ? "text-primary" : "text-muted-foreground")}>
-                            {STATUS_LABEL[a.status]}{a.paid ? " · pago" : ""}
+                            {STATUS_LABEL[a.status]}{a.payment_method === "fora" ? " · pago fora do spa" : a.paid ? " · pago" : ""}
                           </p>
                           {a.invoice_status && (
                             <p className="text-xs text-muted-foreground">
