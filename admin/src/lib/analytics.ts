@@ -2,7 +2,19 @@ import { addDays, addMonths, addYears, format, getDay, isBefore, parseISO, start
 import { ptBR } from "date-fns/locale";
 import { isPending, OPEN_STATUSES } from "./pending";
 import { fetchAll, run, supabase } from "./supabase";
-import { comboPrices, type LeadSource, type Service, type Status } from "./types";
+import {
+  ACTIVE_STATUSES,
+  amountDue,
+  comboPrices,
+  depositOf,
+  packageCovered,
+  stillToReceive,
+  type Appointment,
+  type LeadSource,
+  type RecurringExpense,
+  type Service,
+  type Status,
+} from "./types";
 
 /**
  * Tela Análises: tudo é calculado aqui, a partir do que o painel já guarda.
@@ -19,37 +31,73 @@ export const FEES_RATE = 0.077;
 /** Janela usada para o ticket médio e o custo de produtos por atendimento. */
 const RECENT_DAYS = 90;
 
-export type BreakEven = {
-  /** Despesas fixas ativas (Financeiro → despesas fixas), por mês */
-  fixed: number;
-  /** Valor médio por visita dos últimos 90 dias */
-  ticket: number;
-  /** Despesas de "Produtos" dos últimos 90 dias ÷ atendimentos concluídos no mesmo tempo */
-  productsPer: number;
-  /** O que sobra de cada atendimento para pagar o custo fixo */
-  net: number;
-  /** Atendimentos que pagam o mês (null quando falta dado) */
-  count: number | null;
-  /** Por que não deu para calcular */
-  missing: "fixas" | "ticket" | null;
+/** Despesas do mês × dinheiro que entrou. Mesmos números do Financeiro: cada valor conta só no mês em que entrou. */
+export type MonthMoney = {
+  /** Despesas do mês, pagas ou não (com as fixas previstas) */
+  expenses: number;
+  /** Parte de expenses que ainda não foi lançada: fixas de um mês futuro */
+  projected: number;
+  /** O que falta receber dos atendimentos do mês */
+  toReceive: number;
+  /** Parte dos atendimentos do mês que entrou no caixa em outro mês (pacote, vale, sinal ou adiantado) */
+  paidElsewhere: number;
+  /** Estimativa por visita, pelos últimos 90 dias: valor médio, produtos e o que sobra */
+  visit: { ticket: number; productsPer: number; net: number };
 };
 
-/** Quantos atendimentos pagam o mês: custo fixo ÷ o que sobra de cada atendimento. */
-export async function loadBreakEven(): Promise<BreakEven> {
+type MoneyAppt = Appointment & {
+  appointment_deposits: { amount: number; paid_at: string } | null;
+  client_packages: { paid_at: string } | null;
+  gift_cards: { paid_at: string } | null;
+};
+
+export async function loadMonthMoney(p: Period): Promise<MonthMoney> {
+  const from = day(p.start);
+  const to = day(p.end);
   const since = new Date();
   since.setDate(since.getDate() - RECENT_DAYS);
-  const [fixedRows, visits, productRows] = await Promise.all([
-    run<{ amount: number }[]>(supabase.from("recurring_expenses").select("amount").eq("active", true)),
+  // Lança as despesas fixas que faltam até o mês atual (igual ao Financeiro)
+  await supabase.rpc("generate_recurring_expenses");
+  const [expenseRows, fixedRows, appts, visits, productRows] = await Promise.all([
+    fetchAll<{ amount: number }>(() => supabase.from("transactions").select("amount").eq("kind", "despesa").gte("date", from).lt("date", to).order("id")),
+    run<RecurringExpense[]>(supabase.from("recurring_expenses").select("*").eq("active", true)),
+    fetchAll<MoneyAppt>(() =>
+      supabase
+        .from("appointments")
+        .select("*, appointment_deposits(amount, paid_at), client_packages(paid_at), gift_cards(paid_at)")
+        .in("status", ACTIVE_STATUSES)
+        .gte("starts_at", ts(p.start))
+        .lt("starts_at", ts(p.end))
+        .order("id"),
+    ),
     fetchAll<{ price: number }>(() => supabase.from("appointments").select("price").eq("status", "concluido").gte("starts_at", ts(since)).order("id")),
-    run<{ amount: number }[]>(supabase.from("transactions").select("amount").eq("kind", "despesa").eq("category", "Produtos").gte("date", day(since))),
+    fetchAll<{ amount: number }>(() => supabase.from("transactions").select("amount").eq("kind", "despesa").eq("category", "Produtos").gte("date", day(since)).order("id")),
   ]);
-  const fixed = (fixedRows ?? []).reduce((s, r) => s + Number(r.amount), 0);
-  const done = visits.length;
-  const ticket = done ? visits.reduce((s, r) => s + Number(r.price), 0) / done : 0;
-  const productsPer = done ? (productRows ?? []).reduce((s, r) => s + Number(r.amount), 0) / done : 0;
-  const net = ticket * (1 - FEES_RATE) - productsPer;
-  const missing = fixed <= 0 ? "fixas" : net <= 0 ? "ticket" : null;
-  return { fixed, ticket, productsPer, net, count: missing ? null : Math.ceil(fixed / net), missing };
+  const sum = (rows: { amount: number }[]) => rows.reduce((s, x) => s + Number(x.amount), 0);
+  const projected = sum((fixedRows ?? []).filter((x) => x.start_month <= from && (!x.generated_until || x.generated_until < from)));
+
+  const elsewhere = (paidAt: string | null | undefined) => !!paidAt && (paidAt < from || paidAt >= to);
+  const paidElsewhere = appts.reduce((s, a) => {
+    const deposit = depositOf(a);
+    return (
+      s +
+      (elsewhere(a.client_packages?.paid_at) ? packageCovered(a) : 0) +
+      (elsewhere(a.gift_cards?.paid_at) ? Number(a.gift_amount ?? 0) : 0) +
+      (elsewhere(a.appointment_deposits?.paid_at) ? deposit : 0) +
+      // "Conta pessoal" não tem data de caixa: não entra aqui
+      (a.paid && elsewhere(a.paid_at) ? amountDue({ ...a, deposit }) : 0)
+    );
+  }, 0);
+
+  const ticket = visits.length ? visits.reduce((s, v) => s + Number(v.price), 0) / visits.length : 0;
+  const productsPer = visits.length ? sum(productRows) / visits.length : 0;
+  return {
+    expenses: sum(expenseRows) + projected,
+    projected,
+    toReceive: appts.reduce((s, a) => s + stillToReceive(a), 0),
+    paidElsewhere,
+    visit: { ticket, productsPer, net: ticket * (1 - FEES_RATE) - productsPer },
+  };
 }
 
 const EPOCH = new Date(2020, 0, 1);
@@ -256,9 +304,10 @@ function kpisOf(appts: ApptRow[], txs: TxRow[]): Kpis {
 export async function loadAnalytics(p: Period, services: Service[]) {
   const catalog = new Map(services.map((s) => [s.id, s]));
   const compare = comparisonOf(p);
-  const [current, before, clients, leads, packages, gifts] = await Promise.all([
+  const [current, before, money, clients, leads, packages, gifts] = await Promise.all([
     fetchPeriod(p),
     compare ? fetchPeriod(compare.period) : Promise.resolve(null),
+    p.kind === "mes" ? loadMonthMoney(p) : Promise.resolve(null),
     fetchAll<ClientRow>(() =>
       supabase
         .from("client_list")
@@ -275,7 +324,6 @@ export async function loadAnalytics(p: Period, services: Service[]) {
       supabase.from("gift_card_usage").select("id, code, buyer_id, recipient_name, description, amount, used, balance, paid_at, expires_at, state").eq("kind", "presente").order("id"),
     ),
   ]);
-  const breakEven = p.kind === "mes" ? await loadBreakEven() : null;
   const clientById = new Map(clients.map((c) => [c.id, c]));
   const { appts, txs } = current;
   const concludedAppts = appts.filter((a) => a.status === "concluido");
@@ -407,7 +455,7 @@ export async function loadAnalytics(p: Period, services: Service[]) {
     },
   };
 
-  return { analytics, previous, opportunities, breakEven };
+  return { analytics, previous, opportunities, money };
 }
 
 /** Feriados nacionais de data fixa (mês-dia) */

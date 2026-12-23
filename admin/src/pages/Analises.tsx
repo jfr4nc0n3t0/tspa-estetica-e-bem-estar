@@ -12,8 +12,8 @@ import {
   shiftPeriod,
   workdaysLeft,
   type Analytics,
-  type BreakEven,
   type Kpis,
+  type MonthMoney,
   type Opportunities,
   type Period,
   type PeriodKind,
@@ -128,7 +128,7 @@ export default function Analises() {
 /** "3% dos 67 horários": parte dos horários que já têm desfecho */
 const share = (n: number, k: Kpis) => (k.settled ? (n / k.settled) * 100 : null);
 
-function Results({ period, goal, analytics: a, previous, breakEven }: Loaded & { period: Period; goal: number }) {
+function Results({ period, goal, analytics: a, previous, money }: Loaded & { period: Period; goal: number }) {
   const [svcBy, setSvcBy] = useState<"count" | "amount">("count");
   const [cliBy, setCliBy] = useState<"count" | "amount">("count");
   const services = svcBy === "count" ? a.services.filter((s) => s.count > 0) : [...a.services].filter((s) => s.amount > 0).sort((x, y) => y.amount - x.amount);
@@ -140,9 +140,11 @@ function Results({ period, goal, analytics: a, previous, breakEven }: Loaded & {
 
   return (
     <>
-      {period.kind === "mes" && <Goal period={period} counts={a} goal={goal} breakEven={breakEven} />}
+      {period.kind === "mes" && <Goal period={period} counts={a} goal={goal} />}
+      {money && <Expenses period={period} income={a.revenue} money={money} />}
+      {period.kind === "mes" && <SectionTitle>Números do mês</SectionTitle>}
 
-      <div className={cx("grid grid-cols-2 gap-2.5 md:grid-cols-4", period.kind === "mes" ? "mt-2.5" : "mt-5")}>
+      <div className={cx("grid grid-cols-2 gap-2.5 md:grid-cols-4", period.kind !== "mes" && "mt-5")}>
         <Kpi label={period.kind === "mes" ? "entrou no mês" : "entrou no período"} value={brlRound(a.revenue)} now={a.revenue} before={before?.revenue} />
         <Kpi label="valor médio por visita" value={a.concluded ? brlRound(a.ticket) : "—"} now={a.concluded ? a.ticket : null} before={before?.concluded ? before.ticket : null} />
         <Kpi
@@ -300,16 +302,14 @@ function Count({ n, label }: { n: number; label: ReactNode }) {
   );
 }
 
-function Goal({ period, counts: c, goal, breakEven }: { period: Period; counts: Kpis; goal: number; breakEven: BreakEven | null }) {
-  const [how, setHow] = useState(false);
+function Goal({ period, counts: c, goal }: { period: Period; counts: Kpis; goal: number }) {
   const [editing, setEditing] = useState<Date | null>(null);
   const over = period.end <= new Date();
   const left = workdaysLeft(period);
-  const pays = breakEven?.count ?? null;
   const done = c.concluded;
   /** Tudo que já está na agenda do mês: concluídos, sem status e os que ainda vêm */
   const booked = done + c.noStatus + c.scheduled;
-  const max = Math.max(goal, booked, pays ?? 0);
+  const max = Math.max(goal, booked);
   const pct = (n: number) => `${Math.min(100, (n / max) * 100)}%`;
   const missing = goal - booked;
   let tip: ReactNode;
@@ -318,7 +318,7 @@ function Goal({ period, counts: c, goal, breakEven }: { period: Period; counts: 
     const below = `${goal - done} abaixo da meta`;
     tip = c.noStatus > 0
       ? `Fechou ${below}, mas ${plural(c.noStatus, "atendimento ficou", "atendimentos ficaram")} sem status.`
-      : pays === null ? `Ficou ${below}.` : done >= pays ? `O mês pagou o custo fixo e ficou ${below}.` : `Ficou abaixo dos ${pays} atendimentos que pagam o custo fixo.`;
+      : `Ficou ${below}.`;
   } else if (missing <= 0) tip = "Já há atendimentos marcados para bater a meta, se todas vierem.";
   else tip = `Falta marcar ${missing} para bater a meta${left ? `: cerca de ${Math.ceil(missing / left)} por dia, em ${plural(left, "dia", "dias")} de atendimento` : ""}.`;
   const parts = [
@@ -344,15 +344,10 @@ function Goal({ period, counts: c, goal, breakEven }: { period: Period; counts: 
           {over ? done : booked}
           <span className="ml-2 font-sans text-sm text-muted-foreground">de {goal} atendimentos</span>
         </p>
-        <div className="relative mb-1.5 mt-4 h-2.5">
+        <div className="mb-1.5 mt-4 h-2.5">
           <div className="flex h-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
             {parts.map((x) => <div key={x.key} className={x.color} style={{ width: pct(x.n) }} />)}
           </div>
-          {pays !== null && <span className="absolute -top-1 h-[18px] w-0.5 bg-foreground/70" style={{ left: pct(pays) }} aria-hidden="true" />}
-        </div>
-        <div className="flex justify-between text-[0.7rem] text-muted-foreground">
-          <span>{pays !== null ? `${pays} pagam o mês ${done >= pays ? "✓" : ""}` : "\u00a0"}</span>
-          <span>meta {goal}</span>
         </div>
         <ul className="mt-3 space-y-1 text-sm">
           {parts.map((x) => (
@@ -366,31 +361,76 @@ function Goal({ period, counts: c, goal, breakEven }: { period: Period; counts: 
           ))}
         </ul>
         <Tip>{tip}</Tip>
+      </Card>
+    </>
+  );
+}
 
-        {breakEven?.missing === "fixas" && (
-          <p className="mt-3 text-xs text-muted-foreground">
-            Para saber quantos atendimentos pagam o mês, cadastre as despesas fixas (aluguel, água, energia…) em{" "}
-            <Link href="/financeiro" className="font-medium text-primary">Financeiro</Link>.
-          </p>
+/** O dinheiro que entrou no mês já cobre as despesas dele? (mesma conta do Resultado no Financeiro) */
+function Expenses({ period, income, money: m }: { period: Period; income: number; money: MonthMoney }) {
+  const [how, setHow] = useState(false);
+  const over = period.end <= new Date();
+  const month = fmt(period.start, "MMMM");
+  const title = <SectionTitle action={<Link href="/financeiro" className="text-xs font-medium normal-case tracking-normal text-primary">Ver no Financeiro</Link>}>Despesas do mês</SectionTitle>;
+  if (m.expenses <= 0)
+    return (
+      <>
+        {title}
+        <Card className="p-4 text-sm text-muted-foreground">Nenhuma despesa lançada em {month}. Cadastre aluguel, água, energia… no Financeiro para ver se o mês está coberto.</Card>
+      </>
+    );
+  const diff = income - m.expenses;
+  const covered = diff >= 0;
+  const { ticket, productsPer, net } = m.visit;
+  const visits = !covered && !over && net > 0 ? Math.ceil(-diff / net) : null;
+  return (
+    <>
+      {title}
+      <Card className="p-4">
+        <p className="font-serif text-4xl leading-none">{brlRound(income)}</p>
+        <p className="mt-1.5 text-sm text-muted-foreground">{over ? "entrou" : "já entrou"}, de {brlRound(m.expenses)} em despesas</p>
+        <div className="mt-4 h-2.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+          <div className={cx("h-full rounded-full", covered ? "bg-primary" : "bg-ochre")} style={{ width: `${Math.min(100, (income / m.expenses) * 100)}%` }} />
+        </div>
+        <Tip>
+          {covered
+            ? `Despesas do mês cobertas${diff >= 1 ? `, com ${brlRound(diff)} de sobra` : ""}.`
+            : over
+              ? `O mês fechou com ${brlRound(-diff)} a menos que as despesas.`
+              : `Faltam ${brlRound(-diff)} para cobrir o mês.`}
+        </Tip>
+        {(m.toReceive > 0 || m.paidElsewhere > 0 || m.projected > 0) && (
+          <dl className="mt-3 space-y-1.5 text-sm">
+            {[
+              { label: `A receber dos atendimentos de ${month}`, value: m.toReceive },
+              { label: `Atendimentos de ${month} pagos em outro mês`, value: m.paidElsewhere },
+              { label: "Despesas fixas previstas, ainda não lançadas", value: m.projected },
+            ]
+              .filter((x) => x.value > 0)
+              .map((x) => (
+                <div key={x.label} className="flex items-baseline justify-between gap-3">
+                  <dt className="text-muted-foreground">{x.label}</dt>
+                  <dd className="shrink-0 font-medium tabular-nums">{brlRound(x.value)}</dd>
+                </div>
+              ))}
+          </dl>
         )}
-        {breakEven?.missing === "ticket" && (
-          <p className="mt-3 text-xs text-muted-foreground">Ainda não há atendimentos concluídos nos últimos 90 dias para calcular quantos pagam o mês.</p>
-        )}
-        {breakEven && !breakEven.missing && (
+        {m.paidElsewhere > 0 && <p className="mt-2 text-xs text-muted-foreground">O que foi pago em outro mês conta nas entradas daquele mês, não aqui.</p>}
+        {visits !== null && (
           <>
-            <button type="button" onClick={() => setHow((v) => !v)} className="mt-3 text-xs font-medium text-primary" aria-expanded={how}>
-              {how ? "Esconder a conta" : "Como chegamos nos " + pays + "?"}
-            </button>
+            <p className="mt-3 border-t border-border/70 pt-3 text-xs text-muted-foreground">
+              Estimativa: {visits === 1 ? "falta cerca de 1 atendimento pago" : `faltam cerca de ${visits} atendimentos pagos`} neste mês.{" "}
+              <button type="button" onClick={() => setHow((v) => !v)} className="font-medium text-primary" aria-expanded={how}>
+                {how ? "Esconder a conta" : "Ver a conta"}
+              </button>
+            </p>
             {how && (
               <div className="mt-2 space-y-1 rounded-xl bg-muted/60 px-3 py-2.5 text-xs text-muted-foreground">
-                <p className="flex justify-between"><span>Despesas fixas do mês</span><span className="font-medium text-foreground">{brlRound(breakEven.fixed)}</span></p>
-                <p className="flex justify-between"><span>Valor médio por visita (últimos 90 dias)</span><span className="font-medium text-foreground">{brlRound(breakEven.ticket)}</span></p>
-                <p className="flex justify-between"><span>− imposto e maquininha ({Math.round(FEES_RATE * 1000) / 10}%)</span><span>{brlRound(breakEven.ticket * FEES_RATE)}</span></p>
-                {breakEven.productsPer > 0 && (
-                  <p className="flex justify-between"><span>− produtos por atendimento</span><span>{brlRound(breakEven.productsPer)}</span></p>
-                )}
-                <p className="flex justify-between border-t border-border pt-1"><span>Sobra de cada atendimento</span><span className="font-medium text-foreground">{brlRound(breakEven.net)}</span></p>
-                <p className="pt-1">{brlRound(breakEven.fixed)} ÷ {brlRound(breakEven.net)} = {pays} atendimentos.</p>
+                <p className="flex justify-between"><span>Valor médio por visita (últimos 90 dias)</span><span className="font-medium text-foreground">{brlRound(ticket)}</span></p>
+                <p className="flex justify-between"><span>− imposto e maquininha ({Math.round(FEES_RATE * 1000) / 10}%)</span><span>{brlRound(ticket * FEES_RATE)}</span></p>
+                {productsPer > 0 && <p className="flex justify-between"><span>− produtos por atendimento</span><span>{brlRound(productsPer)}</span></p>}
+                <p className="flex justify-between border-t border-border pt-1"><span>Sobra de cada atendimento</span><span className="font-medium text-foreground">{brlRound(net)}</span></p>
+                <p className="pt-1">{brlRound(-diff)} ÷ {brlRound(net)} = cerca de {plural(visits, "atendimento", "atendimentos")}.</p>
               </div>
             )}
           </>
