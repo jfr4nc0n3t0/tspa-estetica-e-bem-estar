@@ -1,15 +1,17 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { addDays, addMinutes, parseISO } from "date-fns";
-import { Check, Gift, MessageCircle, Package, Plus, Star, Trash2, X } from "lucide-react";
+import { Check, Clock, Gift, MessageCircle, Package, Plus, Star, Trash2, X } from "lucide-react";
 import { ClientSearch } from "../components/ClientSearch";
 import { Sheet } from "../components/Sheet";
+import { SlotSuggestions } from "../components/SlotSuggestions";
 import { Button, Field, Input, Segmented, Select, Switch, Textarea } from "../components/ui";
 import { useConfirm } from "../components/Confirm";
 import { useToast } from "../components/Toast";
 import { useAppData } from "../lib/appData";
 import { friendlyError } from "../lib/errors";
 import { brl, cpfDigits, durationBetween, fmt, formatCpf, isValidCpf, nameKey, phoneKey, toDateInput } from "../lib/format";
-import { buildRange, findConflict, slotTimes } from "../lib/slots";
+import { OPEN_STATUSES } from "../lib/pending";
+import { buildRange, findConflict, slotTimes, type SlotSuggestion } from "../lib/slots";
 import { run, supabase } from "../lib/supabase";
 import {
   PAYMENT_LABEL,
@@ -97,11 +99,17 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** O erro é de horário ocupado: oferece as sugestões junto dele */
+  const [timeTaken, setTimeTaken] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
+  const suggestRef = useRef<HTMLDivElement>(null);
 
   // Preenche o formulário toda vez que abre
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setTimeTaken(false);
+    setSuggesting(false);
     setNewName("");
     setNewWhatsapp("");
     if (appointment) {
@@ -405,8 +413,31 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     setPrice(String(comboTotal(list)));
   }
 
+  function openSuggestions() {
+    if (selectedServices.length === 0 && !keepsOldServices) {
+      setTimeTaken(false);
+      return setError("Escolha o serviço primeiro: a sugestão depende da duração dele.");
+    }
+    setError(null);
+    setTimeTaken(false);
+    setSuggesting(true);
+    // Vindo do aviso no fim do formulário, a lista fica mais acima
+    requestAnimationFrame(() => suggestRef.current?.scrollIntoView({ block: "center" }));
+  }
+
+  function pickSlot(slot: SlotSuggestion) {
+    setDate(slot.date);
+    setTime(slot.time);
+    setRoom(slot.room);
+    if (slot.professionalId) setProfessionalId(slot.professionalId);
+    setSuggesting(false);
+    setError(null);
+    setTimeTaken(false);
+  }
+
   async function save() {
     setError(null);
+    setTimeTaken(false);
     const priceValue = Number(price.replace(",", "."));
     if (clientMode === "existing" && !clientId) return setError("Escolha a cliente ou cadastre uma nova.");
     if (clientMode === "new" && newName.trim().length < 2) return setError("Digite o nome da nova cliente.");
@@ -454,6 +485,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
       );
       if (conflict) {
         setError(conflict);
+        setTimeTaken(true);
         return;
       }
 
@@ -814,6 +846,31 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
           />
         </Field>
 
+        {OPEN_STATUSES.includes(status) && (
+          <div ref={suggestRef}>
+            {suggesting ? (
+              <SlotSuggestions
+                request={{
+                  date,
+                  time,
+                  durationMin,
+                  needsProfessional,
+                  professionalId,
+                  room,
+                  appointmentId: appointment?.id,
+                  maxDate: usingPackage?.expires_at ?? usingGift?.expires_at ?? null,
+                }}
+                onPick={pickSlot}
+                onClose={() => setSuggesting(false)}
+              />
+            ) : (
+              <Button variant="outline" className="w-full" onClick={openSuggestions}>
+                <Clock className="h-4 w-4" /> Sugerir horário
+              </Button>
+            )}
+          </div>
+        )}
+
         {(eligiblePackage || usingPackage) && (
           <div className="flex items-center gap-3 rounded-2xl border border-primary/35 bg-primary/10 px-4 py-3">
             <Package className="h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
@@ -1013,9 +1070,14 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
         </Field>
 
         {error && (
-          <p className="flex items-start gap-2 rounded-xl bg-danger/10 px-3.5 py-3 text-sm text-danger" role="alert">
-            {error}
-          </p>
+          <div className="rounded-xl bg-danger/10 px-3.5 py-3 text-sm text-danger" role="alert">
+            <p>{error}</p>
+            {timeTaken && OPEN_STATUSES.includes(status) && (
+              <button type="button" onClick={openSuggestions} className="mt-1.5 inline-flex items-center gap-1.5 font-medium underline underline-offset-2">
+                <Clock className="h-3.5 w-3.5" /> Sugerir horário
+              </button>
+            )}
+          </div>
         )}
         {editing && appointment?.paid && (
           <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
