@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { loadGoals, type MonthlyGoal } from "./goals";
 import { setMessageOverrides } from "./messages";
 import { nowTs, OPEN_STATUSES } from "./pending";
 import { run, supabase } from "./supabase";
@@ -6,12 +7,15 @@ import type { Appointment, Professional, Service, Settings } from "./types";
 
 type AppData = {
   settings: Settings;
+  /** Metas por mês, da mais antiga para a mais nova (use goalFor) */
+  goals: MonthlyGoal[];
   services: Service[];
   professionals: Professional[];
   /** Nome da profissional pelo id ("" se não achar) */
   professionalName: (id: string | null | undefined) => string;
   email: string;
   refreshSettings: () => Promise<void>;
+  refreshGoals: () => Promise<void>;
   refreshServices: () => Promise<void>;
   refreshProfessionals: () => Promise<void>;
   /** Recarrega os textos de Mais → Mensagens (false se a tabela ainda não existe no banco) */
@@ -27,6 +31,7 @@ const DEFAULT_SETTINGS: Settings = { open_time: "08:00:00", close_time: "20:00:0
 
 export function AppDataProvider({ email, children }: { email: string; children: ReactNode }) {
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const [goals, setGoals] = useState<MonthlyGoal[]>([]);
   const [services, setServices] = useState<Service[]>([]);
   const [professionals, setProfessionals] = useState<Professional[]>([]);
   const [pending, setPending] = useState<Appointment[]>([]);
@@ -36,6 +41,8 @@ export function AppDataProvider({ email, children }: { email: string; children: 
     const row = await run(supabase.from("settings").select("*").eq("id", 1).maybeSingle());
     if (row) setSettings({ ...DEFAULT_SETTINGS, ...(row as Partial<Settings>) });
   }, []);
+
+  const refreshGoals = useCallback(async () => setGoals(await loadGoals()), []);
 
   const refreshServices = useCallback(async () => {
     const rows = await run(supabase.from("services").select("*").order("name"));
@@ -85,10 +92,11 @@ export function AppDataProvider({ email, children }: { email: string; children: 
 
   useEffect(() => {
     refreshSettings().catch(() => {});
+    refreshGoals().catch(() => {});
     refreshServices().catch(() => {});
     refreshProfessionals().catch(() => {});
     refreshMessages().catch(() => {});
-  }, [refreshSettings, refreshServices, refreshProfessionals, refreshMessages]);
+  }, [refreshSettings, refreshGoals, refreshServices, refreshProfessionals, refreshMessages]);
 
   const professionalName = useCallback(
     (id: string | null | undefined) => professionals.find((p) => p.id === id)?.name ?? "",
@@ -97,7 +105,7 @@ export function AppDataProvider({ email, children }: { email: string; children: 
 
   return (
     <AppDataContext.Provider
-      value={{ settings, services, professionals, professionalName, email, refreshSettings, refreshServices, refreshProfessionals, refreshMessages, pending, refreshPending }}
+      value={{ settings, goals, services, professionals, professionalName, email, refreshSettings, refreshGoals, refreshServices, refreshProfessionals, refreshMessages, pending, refreshPending }}
     >
       {children}
     </AppDataContext.Provider>

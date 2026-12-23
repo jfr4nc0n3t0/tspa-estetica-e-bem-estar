@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { Link } from "wouter";
 import { ChevronLeft, ChevronRight, MessageCircle, Star } from "lucide-react";
+import { GoalSheet } from "../components/GoalSheet";
 import { Card, ErrorBox, PageHeader, Segmented, SectionTitle, Spinner, cx } from "../components/ui";
 import { useAppData } from "../lib/appData";
 import {
@@ -19,6 +20,7 @@ import {
   type Ranked,
 } from "../lib/analytics";
 import { friendlyError } from "../lib/errors";
+import { goalFor, isPastMonth } from "../lib/goals";
 import { brlRound, fmt, plural, toDateInput } from "../lib/format";
 import { friendlyError as errorText } from "../lib/errors";
 import { run, supabase } from "../lib/supabase";
@@ -37,7 +39,7 @@ type Tab = "resultados" | "fazer";
 
 /** Mais → Análises: como o período está indo (Resultados) e o que vale fazer hoje (Para fazer agora). */
 export default function Analises() {
-  const { services, settings } = useAppData();
+  const { services, settings, goals } = useAppData();
   const [period, setPeriod] = useState<Period>(() => periodOf("mes", new Date()));
   const [tab, setTab] = useState<Tab>("resultados");
   const [data, setData] = useState<Loaded | null>(null);
@@ -113,7 +115,7 @@ export default function Analises() {
       {data && !error && (
         <div className={cx("transition-opacity", loading && "opacity-60")}>
           {tab === "resultados" ? (
-            <Results period={period} goal={settings.monthly_goal} {...data} />
+            <Results period={period} goal={goalFor(goals, period.start, settings.monthly_goal)} {...data} />
           ) : (
             <Todo opportunities={data.opportunities} asked={asked} setAsked={setAsked} />
           )}
@@ -300,6 +302,7 @@ function Count({ n, label }: { n: number; label: ReactNode }) {
 
 function Goal({ period, counts: c, goal, breakEven }: { period: Period; counts: Kpis; goal: number; breakEven: BreakEven | null }) {
   const [how, setHow] = useState(false);
+  const [editing, setEditing] = useState<Date | null>(null);
   const over = period.end <= new Date();
   const left = workdaysLeft(period);
   const pays = breakEven?.count ?? null;
@@ -326,7 +329,16 @@ function Goal({ period, counts: c, goal, breakEven }: { period: Period; counts: 
 
   return (
     <>
-      <SectionTitle action={<Link href="/mais" className="text-xs font-medium normal-case tracking-normal text-primary">Mudar meta</Link>}>Meta do mês</SectionTitle>
+      <SectionTitle
+        action={
+          <button type="button" onClick={() => setEditing(period.start)} className="text-xs font-medium text-primary">
+            {isPastMonth(period.start) ? "Corrigir meta" : "Mudar meta"}
+          </button>
+        }
+      >
+        Meta do mês
+      </SectionTitle>
+      <GoalSheet month={editing} onClose={() => setEditing(null)} />
       <Card className="p-4">
         <p className="font-serif text-5xl leading-none">
           {over ? done : booked}

@@ -24,6 +24,24 @@
         var dark = t === "dark" || (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
         if (dark) document.documentElement.classList.add("dark");
       } catch (e) {}
+
+      // Arquivo do painel que não carregou (ex.: abriu bem na hora de uma publicação e o navegador guardou
+      // uma cópia errada): baixa de novo, sem usar a cópia, e recarrega. Até 3 vezes por arquivo.
+      window.addEventListener("error", function (e) {
+        var el = e.target, url = el && (el.src || el.href);
+        if (!url || String(url).indexOf(location.origin + "/assets/") !== 0) return;
+        var key = "tspa-retry:" + url, n = 0;
+        try { n = Number(sessionStorage.getItem(key)) || 0; sessionStorage.setItem(key, String(n + 1)); } catch (err) { n = 3; }
+        if (n >= 3) {
+          document.getElementById("root").innerHTML =
+            '<p style="font-family:sans-serif;text-align:center;padding:30vh 24px 0">O painel não carregou. Confira a internet e <a href="/">tente de novo</a>.</p>';
+          try { sessionStorage.removeItem(key); } catch (err) {}
+          return;
+        }
+        setTimeout(function () {
+          fetch(url, { cache: "reload" }).catch(function () {}).then(function () { location.reload(); });
+        }, n * 2000);
+      }, true);
     </script>
   </head>
   <body>

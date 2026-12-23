@@ -18,7 +18,7 @@ export function friendlyError(err: unknown): string {
   if (e.code === "42501" || msg.includes("row-level security")) {
     return "Sem permissão. Confira se o seu e-mail está cadastrado como dona no Supabase.";
   }
-  if (e.code === "PGRST205" || e.code === "42P01" || e.code === "PGRST204" || msg.includes("Could not find the table")) {
+  if (e.code === "PGRST205" || e.code === "42P01" || e.code === "PGRST204" || e.code === "PGRST202" || msg.includes("Could not find the table")) {
     return "Essa parte do banco ainda não foi criada. Rode o SQL indicado no Supabase e tente de novo.";
   }
   if (msg === "Invalid login credentials") return "E-mail ou senha incorretos.";
