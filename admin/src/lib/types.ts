@@ -346,6 +346,10 @@ export const packageCovered = (a: Pick<Appointment, "price" | "package_id" | "pa
 export const amountDue = (a: Pick<Appointment, "price" | "gift_amount" | "package_id" | "package_amount"> & { deposit?: number }) =>
   Math.max(0, Number(a.price) - Number(a.gift_amount ?? 0) - packageCovered(a) - Number(a.deposit ?? 0));
 
+/** O que ainda falta receber da cliente por este atendimento (consulta com appointment_deposits). Mesma conta na Agenda e no Financeiro. */
+export const stillToReceive = (a: Appointment) =>
+  !a.paid && ACTIVE_STATUSES.includes(a.status) ? amountDue({ ...a, deposit: depositOf(a) }) : 0;
+
 export const APPOINTMENT_PAYMENT_LABEL: Record<AppointmentPayment, string> = { ...PAYMENT_LABEL, vale: "Vale-presente", fora: "Conta pessoal (fora do spa)" };
 
 export const STAGE_LABEL: Record<LeadStage, string> = {

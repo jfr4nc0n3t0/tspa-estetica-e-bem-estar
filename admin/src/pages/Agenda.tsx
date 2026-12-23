@@ -21,7 +21,7 @@ import { useLoad } from "../lib/hooks";
 import { isPending, useNowTs } from "../lib/pending";
 import { gridEnd, slotTimes, SLOT_MINUTES } from "../lib/slots";
 import { run, supabase } from "../lib/supabase";
-import { ACTIVE_STATUSES, STATUS_LABEL, amountDue, depositOf, packageCovered, type Appointment, type Settings, type Status } from "../lib/types";
+import { ACTIVE_STATUSES, STATUS_LABEL, amountDue, depositOf, packageCovered, stillToReceive, type Appointment, type Settings, type Status } from "../lib/types";
 import { AppointmentSheet, type AppointmentDefaults } from "./AppointmentSheet";
 import { PendingSheet } from "./PendingSheet";
 import { expiringSoon, loadPaidUnscheduled } from "./Pagos";
@@ -131,6 +131,7 @@ export default function Agenda() {
   const occupancy = openMinutes > 0 ? Math.round((professionalMinutes / openMinutes) * 100) : 0;
   // Recebido fora do spa não conta: não é dinheiro do caixa
   const expected = active.reduce((sum, a) => sum + Number(a.price) - (a.payment_method === "fora" ? amountDue({ ...a, deposit: depositOf(a) }) : 0), 0);
+  const toReceive = active.reduce((sum, a) => sum + stillToReceive(a), 0);
   // Parte que já entrou no caixa antes (venda do vale ou do pacote, sinal): não é dinheiro a receber
   const prepaid = active.reduce(
     (sum, a) => sum + Math.min(packageCovered(a) + Number(a.gift_amount ?? 0) + depositOf(a), Number(a.price)),
@@ -278,15 +279,33 @@ export default function Agenda() {
       )}
 
       {/* Indicadores do período */}
-      <div className="mt-4 grid grid-cols-3 gap-2 md:gap-3">
+      <div className="mt-4 grid grid-cols-2 gap-2 md:grid-cols-4 md:gap-3">
+        <Card className="col-span-2 p-3 sm:p-3.5">
+          <div className="flex items-baseline justify-between gap-3">
+            <p className="text-[0.65rem] font-medium uppercase leading-snug tracking-[0.1em] text-muted-foreground sm:text-xs sm:tracking-[0.14em]">Previsto</p>
+            <p className="text-[1.05rem] font-semibold leading-tight tabular-nums sm:text-xl">{brlRound(expected)}</p>
+          </div>
+          {expected > 0 && (
+            <>
+              <div className="mt-2 flex h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                <div className="bg-chart-in" style={{ width: `${((expected - toReceive) / expected) * 100}%` }} />
+                <div className="flex-1 bg-ochre" />
+              </div>
+              <div className="mt-2 flex flex-wrap justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                <span className="flex items-center gap-1.5">
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-chart-in" aria-hidden="true" />
+                  <span>Já pago <strong className="font-medium tabular-nums text-foreground">{brlRound(Math.round(expected) - Math.round(toReceive))}</strong></span>
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-ochre" aria-hidden="true" />
+                  <span>A receber <strong className="font-medium tabular-nums text-foreground">{brlRound(toReceive)}</strong></span>
+                </span>
+              </div>
+              {prepaid > 0 && <p className="mt-1 text-xs text-muted-foreground">Já pago inclui {brlRound(prepaid)} em pacote, vale ou sinal</p>}
+            </>
+          )}
+        </Card>
         <Stat label="Atendimentos" value={active.length} />
-        <Stat label="Previsto" value={brlRound(expected)} hint={
-            prepaid > 0 ? (
-              <span title="Já entrou no caixa na venda do vale ou do pacote">
-                {brlRound(prepaid)} já pagos<span className="hidden sm:inline"> em vale/pacote</span>
-              </span>
-            ) : undefined
-          } />
         <Stat label="Ocupação" value={`${occupancy}%`} hint={activeProfessionals > 1 ? "da equipe" : "da profissional"} />
       </div>
 

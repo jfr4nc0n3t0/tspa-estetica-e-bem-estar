@@ -15,12 +15,15 @@ import { useAppData } from "../lib/appData";
 import { useLoad } from "../lib/hooks";
 import { countInvoicesToRequest } from "./Notas";
 import { PrepaySheet } from "./PrepaySheet";
+import { isPending } from "../lib/pending";
 import { run, supabase } from "../lib/supabase";
 import {
+  ACTIVE_STATUSES,
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
   amountDue,
   depositOf,
+  stillToReceive,
   APPOINTMENT_PAYMENT_LABEL,
   PAYMENT_LABEL,
   type Appointment,
@@ -72,6 +75,24 @@ export default function Financeiro() {
     [],
   );
 
+  // O que falta receber dos atendimentos do período (pelo dia do atendimento, igual à Agenda)
+  const toReceive = useLoad(
+    async () => ({
+      from,
+      to,
+      items: (await run(
+        supabase
+          .from("appointments")
+          .select("*, appointment_deposits(amount)")
+          .eq("paid", false)
+          .in("status", ACTIVE_STATUSES)
+          .gte("starts_at", `${from}T00:00:00`)
+          .lte("starts_at", `${to}T23:59:59`),
+      )) as Appointment[],
+    }),
+    [from, to],
+  );
+
   // Todas as despesas a pagar, de qualquer mês (depois do tx, que lança as fixas do mês)
   const unpaid = useLoad(
     async () => (tx.data ? ((await run(supabase.from("transactions").select("*").eq("kind", "despesa").eq("paid", false).order("date").order("created_at"))) as Transaction[]) : null),
@@ -90,6 +111,17 @@ export default function Financeiro() {
   const ticket = fromAppointments.length ? fromAppointments.reduce((s, t) => s + Number(t.amount), 0) / fromAppointments.length : 0;
   const paidOut = expenses.filter((t) => t.paid).reduce((s, t) => s + Number(t.amount), 0);
   const pendingList = pending.data ?? [];
+  // Só vale para o período na tela (ao trocar de mês, não mostra o valor do anterior)
+  const due = useMemo(() => {
+    const d = toReceive.data;
+    if (!d || d.from !== from || d.to !== to) return null;
+    const sum = (rows: Appointment[]) => rows.reduce((s, a) => s + stillToReceive(a), 0);
+    const done = sum(d.items.filter((a) => a.status === "concluido"));
+    const noStatus = sum(d.items.filter((a) => isPending(a)));
+    const total = sum(d.items);
+    return { total, done, noStatus, scheduled: total - done - noStatus };
+  }, [toReceive.data, from, to]);
+  const periodOver = to < toDateInput(new Date());
 
   const byCategory = useMemo(() => {
     const map = new Map<string, { kind: Transaction["kind"]; total: number }>();
@@ -109,6 +141,7 @@ export default function Financeiro() {
     await tx.reload();
     unpaid.reload();
     pending.reload();
+    toReceive.reload();
     recurring.reload();
     invoices.reload();
     gifts.reload();
@@ -257,41 +290,75 @@ export default function Financeiro() {
         <Spinner />
       ) : (
         <>
-          {/* Quanto sobrou: o número que importa, com entrou × saiu */}
-          <Card className="mt-4 p-4 sm:p-5">
-            <p className="text-sm text-muted-foreground">{view === "mes" ? "Sobrou no mês" : "Sobrou no ano"}</p>
-            <p className={cx("mt-0.5 text-[2rem] font-semibold leading-tight tabular-nums sm:text-4xl", result >= 0 ? "text-primary" : "text-danger")}>
-              {brl(result)}
-            </p>
-            {totalIn + totalOut > 0 && (
-              <div className="mt-3 flex h-2.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-                <div className="bg-chart-in" style={{ width: `${(totalIn / (totalIn + totalOut)) * 100}%` }} />
-                <div className="flex-1 bg-chart-out" />
+          {/* Quanto já entrou e quanto falta receber × despesas */}
+          <div className="mt-4 grid gap-3 md:grid-cols-2 md:items-start">
+            <Card className="p-4 sm:p-5">
+              <p className="text-sm text-muted-foreground">{periodOver ? "Entrou" : "Já entrou"} {view === "mes" ? "no mês" : "no ano"}</p>
+              <p className="mt-0.5 text-[2rem] font-semibold leading-tight tabular-nums sm:text-4xl">{brl(totalIn)}</p>
+              {toReceive.error ? (
+                <p className="mt-3 text-sm text-danger">
+                  Não deu para calcular o que falta receber.{" "}
+                  <button type="button" onClick={toReceive.reload} className="font-medium underline">Tentar de novo</button>
+                </p>
+              ) : !due ? (
+                <p className="mt-3 text-sm text-muted-foreground">Calculando o que falta receber…</p>
+              ) : due.total > 0 ? (
+                <>
+                  <div className="mt-3 flex h-2.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                    <div className="bg-chart-in" style={{ width: `${(totalIn / (totalIn + due.total)) * 100}%` }} />
+                    <div className="flex-1 bg-ochre" />
+                  </div>
+                  <dl className="mt-3 text-sm">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <dt className="flex items-center gap-1.5"><span className="h-2 w-2 shrink-0 rounded-full bg-ochre" aria-hidden="true" /> Ainda a receber</dt>
+                      <dd className="font-medium tabular-nums">{brl(due.total)}</dd>
+                    </div>
+                    {[
+                      { label: "Já atendidas, falta cobrar", value: due.done },
+                      { label: "Já passaram, sem status na Agenda", value: due.noStatus },
+                      { label: view === "mes" ? "Agendadas até o fim do mês" : "Agendadas até o fim do ano", value: due.scheduled },
+                    ]
+                      .filter((r) => r.value > 0)
+                      .map((r) => (
+                        <div key={r.label} className="mt-1 flex items-baseline justify-between gap-3 pl-3.5 text-xs text-muted-foreground">
+                          <dt>{r.label}</dt>
+                          <dd className="tabular-nums">{brl(r.value)}</dd>
+                        </div>
+                      ))}
+                    <div className="mt-3 flex items-baseline justify-between gap-3 border-t border-border/70 pt-3">
+                      <dt className="text-muted-foreground">Se todas pagarem, entra</dt>
+                      <dd className="font-medium tabular-nums">{brl(totalIn + due.total)}</dd>
+                    </div>
+                  </dl>
+                </>
+              ) : (
+                <p className="mt-3 text-sm text-muted-foreground">Nada a receber dos atendimentos {view === "mes" ? "deste mês" : "deste ano"}.</p>
+              )}
+              {view === "ano" && fromAppointments.length > 0 && (
+                <p className="mt-3 border-t border-border/70 pt-3 text-xs text-muted-foreground">
+                  Ticket médio {brl(ticket)} em {fromAppointments.length} atendimento{fromAppointments.length > 1 ? "s" : ""} pagos.
+                </p>
+              )}
+            </Card>
+
+            <Card className="p-4 text-sm sm:p-5">
+              <div className="flex items-baseline justify-between gap-3">
+                <p className="text-muted-foreground">Despesas {view === "mes" ? "do mês" : "do ano"}</p>
+                <p className="text-base font-medium tabular-nums">{brl(totalOut)}</p>
               </div>
-            )}
-            <div className="mt-2 flex justify-between gap-4">
-              <div>
-                <p className="flex items-center gap-1.5 text-xs text-muted-foreground"><span className="h-2 w-2 rounded-full bg-chart-in" /> Entradas</p>
-                <p className="font-medium tabular-nums">{brl(totalIn)}</p>
+              {paidOut < totalOut && <p className="mt-0.5 text-xs text-muted-foreground">{paidOut > 0 ? `${brl(totalOut - paidOut)} ainda a pagar` : "nada pago ainda"}</p>}
+              <div className="mt-3 flex items-baseline justify-between gap-3 border-t border-border/70 pt-3">
+                <p className="text-muted-foreground">{periodOver ? "Entrou" : "Já entrou"} menos despesas</p>
+                <p className={cx("text-base font-medium tabular-nums", result >= 0 ? "text-primary" : "text-danger")}>{brl(result)}</p>
               </div>
-              <div className="text-right">
-                <p className="flex items-center justify-end gap-1.5 text-xs text-muted-foreground"><span className="h-2 w-2 rounded-full bg-chart-out" /> Despesas</p>
-                <p className="font-medium tabular-nums">{brl(totalOut)}</p>
-                {paidOut < totalOut && <p className="text-xs text-muted-foreground">{paidOut > 0 ? `${brl(totalOut - paidOut)} ainda a pagar` : "nada pago ainda"}</p>}
-              </div>
-            </div>
-            {projected.length > 0 && (
-              <p className="mt-3 flex items-center gap-1.5 border-t border-border/70 pt-3 text-xs text-muted-foreground">
-                <Repeat className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                Ainda entram {brl(projectedTotal)} em despesas fixas quando o mês chegar.
-              </p>
-            )}
-            {view === "ano" && fromAppointments.length > 0 && (
-              <p className="mt-3 border-t border-border/70 pt-3 text-xs text-muted-foreground">
-                Ticket médio {brl(ticket)} em {fromAppointments.length} atendimento{fromAppointments.length > 1 ? "s" : ""} pagos.
-              </p>
-            )}
-          </Card>
+              {projected.length > 0 && (
+                <p className="mt-3 flex items-center gap-1.5 border-t border-border/70 pt-3 text-xs text-muted-foreground">
+                  <Repeat className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  Ainda entram {brl(projectedTotal)} em despesas fixas quando o mês chegar.
+                </p>
+              )}
+            </Card>
+          </div>
 
           {view === "ano" && <YearOverview year={getYear(month)} transactions={list} onMonth={openMonth} />}
 
