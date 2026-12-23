@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { Link } from "wouter";
 import { ChevronLeft, ChevronRight, MessageCircle, Star } from "lucide-react";
 import { Card, ErrorBox, PageHeader, Segmented, SectionTitle, Spinner, cx } from "../components/ui";
@@ -32,11 +32,17 @@ const DAYS_LONG = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", 
 const SHIFTS = ["Manhã", "Tarde", "Noite"];
 const SHIFTS_LONG = ["de manhã", "à tarde", "à noite"];
 
-/** Mais → Análises: o que está dando certo no TSpa, por mês, ano ou desde o início. */
+type Loaded = Awaited<ReturnType<typeof loadAnalytics>>;
+type Tab = "resultados" | "fazer";
+
+/** Mais → Análises: como o período está indo (Resultados) e o que vale fazer hoje (Para fazer agora). */
 export default function Analises() {
   const { services, settings } = useAppData();
   const [period, setPeriod] = useState<Period>(() => periodOf("mes", new Date()));
-  const [data, setData] = useState<{ analytics: Analytics; previous: Kpis | null; opportunities: Opportunities; breakEven: BreakEven | null } | null>(null);
+  const [tab, setTab] = useState<Tab>("resultados");
+  const [data, setData] = useState<Loaded | null>(null);
+  /** Avaliações pedidas agora (saem da lista sem recarregar) */
+  const [asked, setAsked] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
@@ -54,84 +60,119 @@ export default function Analises() {
     };
   }, [period, services, attempt]);
 
+  const o = data?.opportunities;
+  const todo = o ? o.lapsed.length + o.reviews.toAsk.filter((c) => !asked.has(c.id)).length + o.expiring.length + o.giftsExpiring.length : 0;
+
   return (
     <div>
       <Link href="/mais" className="mb-2 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
         <ChevronLeft className="h-4 w-4" /> Mais
       </Link>
-      <PageHeader title="Análises" subtitle="O que está dando certo no TSpa" />
+      <PageHeader title="Análises" subtitle="Como o TSpa está indo e o que vale fazer agora" />
 
-      {/* Mesmo seletor de período do Financeiro */}
-      <Segmented<PeriodKind>
-        value={period.kind}
-        onChange={(kind) => setPeriod(periodOf(kind, new Date()))}
-        className="mb-4 md:max-w-[20rem]"
+      <Segmented<Tab>
+        value={tab}
+        onChange={setTab}
+        className="mb-4 md:max-w-[26rem]"
         options={[
-          { value: "mes", label: "Mês" },
-          { value: "ano", label: "Ano" },
-          { value: "tudo", label: "Tudo" },
+          { value: "resultados", label: "Resultados" },
+          { value: "fazer", label: todo > 0 ? `Para fazer agora (${todo})` : "Para fazer agora" },
         ]}
       />
-      <div className="flex items-center justify-between rounded-full bg-muted p-1">
-        {period.kind !== "tudo" ? (
-          <button type="button" onClick={() => setPeriod(shiftPeriod(period, -1))} aria-label={period.kind === "mes" ? "Mês anterior" : "Ano anterior"} className="grid h-9 w-9 place-items-center rounded-full hover:bg-card">
-            <ChevronLeft className="h-5 w-5" />
-          </button>
-        ) : (
-          <span className="h-9 w-9" />
-        )}
-        <span className="font-medium">{periodLabel(period)}</span>
-        {period.kind !== "tudo" ? (
-          <button type="button" onClick={() => setPeriod(shiftPeriod(period, 1))} aria-label={period.kind === "mes" ? "Próximo mês" : "Próximo ano"} className="grid h-9 w-9 place-items-center rounded-full hover:bg-card">
-            <ChevronRight className="h-5 w-5" />
-          </button>
-        ) : (
-          <span className="h-9 w-9" />
-        )}
-      </div>
+
+      {tab === "resultados" && (
+        <>
+          <Chips<PeriodKind>
+            label="Período"
+            value={period.kind}
+            onChange={(kind) => setPeriod(periodOf(kind, new Date()))}
+            options={[["mes", "Mês"], ["ano", "Ano"], ["tudo", "Desde o início"]]}
+          />
+          <div className="flex items-center justify-between rounded-full bg-muted p-1">
+            {period.kind !== "tudo" ? (
+              <button type="button" onClick={() => setPeriod(shiftPeriod(period, -1))} aria-label={period.kind === "mes" ? "Mês anterior" : "Ano anterior"} className="grid h-9 w-9 place-items-center rounded-full hover:bg-card">
+                <ChevronLeft className="h-5 w-5" />
+              </button>
+            ) : (
+              <span className="h-9 w-9" />
+            )}
+            <span className="font-medium">{periodLabel(period)}</span>
+            {period.kind !== "tudo" ? (
+              <button type="button" onClick={() => setPeriod(shiftPeriod(period, 1))} aria-label={period.kind === "mes" ? "Próximo mês" : "Próximo ano"} className="grid h-9 w-9 place-items-center rounded-full hover:bg-card">
+                <ChevronRight className="h-5 w-5" />
+              </button>
+            ) : (
+              <span className="h-9 w-9" />
+            )}
+          </div>
+        </>
+      )}
 
       {error && <ErrorBox message={error} onRetry={() => setAttempt((n) => n + 1)} />}
       {!error && !data && loading && <Spinner />}
       {data && !error && (
         <div className={cx("transition-opacity", loading && "opacity-60")}>
-          <Content period={period} goal={settings.monthly_goal} {...data} />
+          {tab === "resultados" ? (
+            <Results period={period} goal={settings.monthly_goal} {...data} />
+          ) : (
+            <Todo opportunities={data.opportunities} asked={asked} setAsked={setAsked} />
+          )}
         </div>
       )}
     </div>
   );
 }
 
-function Content({ period, goal, analytics: a, previous, opportunities: o, breakEven }: {
-  period: Period;
-  goal: number;
-  analytics: Analytics;
-  previous: Kpis | null;
-  opportunities: Opportunities;
-  breakEven: BreakEven | null;
-}) {
+/** "3% dos 67 horários": parte dos horários que já têm desfecho */
+const share = (n: number, k: Kpis) => (k.settled ? (n / k.settled) * 100 : null);
+
+function Results({ period, goal, analytics: a, previous, breakEven }: Loaded & { period: Period; goal: number }) {
   const [svcBy, setSvcBy] = useState<"count" | "amount">("count");
   const [cliBy, setCliBy] = useState<"count" | "amount">("count");
   const services = svcBy === "count" ? a.services.filter((s) => s.count > 0) : [...a.services].filter((s) => s.amount > 0).sort((x, y) => y.amount - x.amount);
   const clients = cliBy === "count" ? a.clientsByVisits.filter((c) => c.count > 0) : a.clientsBySpend;
   const empty = a.concluded === 0 && a.revenue === 0;
+  const before = previous?.kpis ?? null;
+  const missed = share(a.missed, a);
+  const cancelled = share(a.cancelled, a);
 
   return (
     <>
-      {period.kind === "mes" && <Goal period={period} done={a.concluded} goal={goal} breakEven={breakEven} />}
+      {period.kind === "mes" && <Goal period={period} counts={a} goal={goal} breakEven={breakEven} />}
 
       <div className={cx("grid grid-cols-2 gap-2.5 md:grid-cols-4", period.kind === "mes" ? "mt-2.5" : "mt-5")}>
-        <Kpi label={period.kind === "mes" ? "entrou no mês" : "entrou no período"} value={brlRound(a.revenue)} now={a.revenue} before={previous?.revenue} />
-        <Kpi label="ticket médio" value={brlRound(a.ticket)} now={a.ticket} before={previous?.ticket} />
-        <Kpi label={a.newClients === 1 ? "cliente nova" : "clientes novas"} value={String(a.newClients)} now={a.newClients} before={previous?.newClients} absolute />
+        <Kpi label={period.kind === "mes" ? "entrou no mês" : "entrou no período"} value={brlRound(a.revenue)} now={a.revenue} before={before?.revenue} />
+        <Kpi label="valor médio por visita" value={a.concluded ? brlRound(a.ticket) : "—"} now={a.concluded ? a.ticket : null} before={before?.concluded ? before.ticket : null} />
         <Kpi
-          label="faltas e cancelamentos"
-          value={a.noShowRate === null ? "—" : `${Math.round(a.noShowRate * 100)}%`}
-          now={a.noShowRate === null ? null : a.noShowRate * 100}
-          before={previous?.noShowRate == null ? null : previous.noShowRate * 100}
+          label="faltas"
+          value={missed === null ? "—" : `${Math.round(missed)}%`}
+          hint={a.settled ? `${a.missed} de ${plural(a.settled, "horário", "horários")}` : undefined}
+          now={missed}
+          before={before && share(before.missed, before)}
+          points
+          lowerIsBetter
+        />
+        <Kpi
+          label="cancelamentos"
+          value={cancelled === null ? "—" : `${Math.round(cancelled)}%`}
+          hint={a.settled ? `${a.cancelled} de ${plural(a.settled, "horário", "horários")}` : undefined}
+          now={cancelled}
+          before={before && share(before.cancelled, before)}
           points
           lowerIsBetter
         />
       </div>
+      {(previous || a.noStatus > 0) && (
+        <div className="mt-2 space-y-1 text-xs text-muted-foreground">
+          {previous && <p>▲▼ comparam com {previous.label}.</p>}
+          {a.noStatus > 0 && (
+            <p>
+              {plural(a.noStatus, "atendimento já passou e está sem status: ainda não conta", "atendimentos já passaram e estão sem status: ainda não contam")} aqui.{" "}
+              <Link href="/agenda?pendentes=1" className="font-medium text-primary">Resolver</Link>
+            </p>
+          )}
+        </div>
+      )}
 
       {empty ? (
         <Card className="mt-5 p-5 text-center text-sm text-muted-foreground">Nenhum atendimento concluído nem pagamento neste período.</Card>
@@ -146,7 +187,12 @@ function Content({ period, goal, analytics: a, previous, opportunities: o, break
               format={(r) => (svcBy === "count" ? { main: String(r.count), sub: r.amount > 0 ? brlRound(r.amount) : undefined } : { main: brlRound(r.amount), sub: r.count ? plural(r.count, "atendimento", "atendimentos") : undefined })}
             />
             {services[0] && <Tip>{services[0].label} foi o {svcBy === "count" ? "mais procurado" : "que mais faturou"}. Vale destacar no Instagram e no status do WhatsApp.</Tip>}
-            {svcBy === "amount" && <p className="mt-2 text-xs text-muted-foreground">Faturamento pelos pagamentos do período; pacote conta na venda.</p>}
+            {svcBy === "amount" && (
+              <p className="mt-2 text-xs text-muted-foreground">
+                Faturamento pelos pagamentos do período; pacote e crédito contam na venda.
+                {a.otherIncome > 0 && ` Fora da lista: ${brlRound(a.otherIncome)} em outras entradas (produtos e avulsas).`}
+              </p>
+            )}
           </Card>
 
           <SectionTitle>Clientes do período</SectionTitle>
@@ -164,8 +210,8 @@ function Content({ period, goal, analytics: a, previous, opportunities: o, break
             />
           </Card>
 
-          <SectionTitle>Novas e de volta</SectionTitle>
-          <NewVsReturning {...a.newVsReturning} />
+          <SectionTitle>Clientes que voltam</SectionTitle>
+          <Loyalty {...a.loyalty} period={period} />
 
           <SectionTitle>Dias e horários mais procurados</SectionTitle>
           <Heat heat={a.heat} />
@@ -175,26 +221,31 @@ function Content({ period, goal, analytics: a, previous, opportunities: o, break
       <SectionTitle>De onde vêm as clientes</SectionTitle>
       <Sources leads={a.leads} />
 
-      <SectionTitle>Vale uma mensagem</SectionTitle>
-      <Lapsed items={o.lapsed} />
-
-      <SectionTitle>Avaliações no Google</SectionTitle>
-      <Reviews reviews={o.reviews} />
-
-      <SectionTitle>Pacotes</SectionTitle>
+      <SectionTitle>Pacotes e vales vendidos</SectionTitle>
       <div className="grid grid-cols-2 gap-2.5">
-        <Card className="p-3.5">
-          <p className="font-serif text-3xl leading-none">{a.packagesSold}</p>
-          <p className="mt-1 text-xs text-muted-foreground">{a.packagesSold === 1 ? "vendido" : "vendidos"} no período</p>
-        </Card>
-        <Card className="p-3.5">
-          <p className="font-serif text-3xl leading-none">{o.sessionsToUse}</p>
-          <p className="mt-1 text-xs text-muted-foreground">sessões ainda a usar</p>
-        </Card>
+        <Count n={a.packagesSold} label={a.packagesSold === 1 ? "pacote no período" : "pacotes no período"} />
+        <Count n={a.giftsSold.count} label={<>{a.giftsSold.count === 1 ? "vale no período" : "vales no período"}{a.giftsSold.amount > 0 && <> · {brlRound(a.giftsSold.amount)}</>}</>} />
+      </div>
+
+      <p className="mt-8 text-center text-xs text-muted-foreground">
+        Atendimentos contam os concluídos. Dinheiro segue o Financeiro (data do pagamento).
+      </p>
+    </>
+  );
+}
+
+/** Situação de hoje: não depende do período escolhido em Resultados */
+function Todo({ opportunities: o, asked, setAsked }: { opportunities: Opportunities; asked: Set<string>; setAsked: Dispatch<SetStateAction<Set<string>>> }) {
+  return (
+    <>
+      <SectionTitle>Pacotes e vales a usar</SectionTitle>
+      <div className="grid grid-cols-2 gap-2.5">
+        <Count n={o.sessionsToUse} label={o.sessionsToUse === 1 ? "sessão de pacote a usar" : "sessões de pacote a usar"} />
+        <Count n={o.giftsOpen.count} label={<>{o.giftsOpen.count === 1 ? "vale em aberto" : "vales em aberto"}{o.giftsOpen.balance > 0 && <> · {brlRound(o.giftsOpen.balance)} já no caixa, a atender</>}</>} />
       </div>
       {o.expiring.length > 0 && (
         <Card className="mt-2.5 divide-y divide-border/70">
-          <p className="px-4 pb-1 pt-3 text-xs text-muted-foreground">Vencem nos próximos 30 dias</p>
+          <p className="px-4 pb-1 pt-3 text-xs text-muted-foreground">Pacotes que vencem nos próximos 30 dias</p>
           {o.expiring.map((x) => (
             <div key={x.id} className="flex items-center gap-3 px-4 py-3">
               <div className="min-w-0 flex-1">
@@ -210,26 +261,9 @@ function Content({ period, goal, analytics: a, previous, opportunities: o, break
           ))}
         </Card>
       )}
-
-      <SectionTitle>Vales-presente</SectionTitle>
-      <div className="grid grid-cols-2 gap-2.5">
-        <Card className="p-3.5">
-          <p className="font-serif text-3xl leading-none">{o.giftsOpen.count}</p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {o.giftsOpen.count === 1 ? "vale em aberto" : "vales em aberto"}
-            {o.giftsOpen.balance > 0 && <> · {brlRound(o.giftsOpen.balance)} já no caixa, a atender</>}
-          </p>
-        </Card>
-        <Card className="p-3.5">
-          <p className="font-serif text-3xl leading-none">{a.giftsSold.count}</p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {a.giftsSold.count === 1 ? "vendido" : "vendidos"} no período{a.giftsSold.amount > 0 && <> · {brlRound(a.giftsSold.amount)}</>}
-          </p>
-        </Card>
-      </div>
       {o.giftsExpiring.length > 0 && (
         <Card className="mt-2.5 divide-y divide-border/70">
-          <p className="px-4 pb-1 pt-3 text-xs text-muted-foreground">Vencem nos próximos 7 dias (a mensagem vai para quem comprou)</p>
+          <p className="px-4 pb-1 pt-3 text-xs text-muted-foreground">Vales que vencem nos próximos 7 dias (a mensagem vai para quem comprou)</p>
           {o.giftsExpiring.map((g) => (
             <div key={g.id} className="flex items-center gap-3 px-4 py-3">
               <div className="min-w-0 flex-1">
@@ -245,44 +279,80 @@ function Content({ period, goal, analytics: a, previous, opportunities: o, break
           ))}
         </Card>
       )}
-      <p className="mt-2 text-xs text-muted-foreground">Vale vencido sem uso continua no caixa: o dinheiro entrou na venda.</p>
 
-      <p className="mt-8 text-center text-xs text-muted-foreground">
-        Atendimentos contam os concluídos. Dinheiro segue o Financeiro (data do pagamento).
-      </p>
+      <SectionTitle>Vale uma mensagem</SectionTitle>
+      <Lapsed items={o.lapsed} />
+
+      <SectionTitle>Avaliações no Google</SectionTitle>
+      <Reviews reviews={o.reviews} asked={asked} setAsked={setAsked} />
     </>
   );
 }
 
-function Goal({ period, done, goal, breakEven }: { period: Period; done: number; goal: number; breakEven: BreakEven | null }) {
+function Count({ n, label }: { n: number; label: ReactNode }) {
+  return (
+    <Card className="p-3.5">
+      <p className="font-serif text-3xl leading-none">{n}</p>
+      <p className="mt-1 text-xs text-muted-foreground">{label}</p>
+    </Card>
+  );
+}
+
+function Goal({ period, counts: c, goal, breakEven }: { period: Period; counts: Kpis; goal: number; breakEven: BreakEven | null }) {
   const [how, setHow] = useState(false);
+  const over = period.end <= new Date();
   const left = workdaysLeft(period);
   const pays = breakEven?.count ?? null;
-  const max = Math.max(goal, done, pays ?? 0);
+  const done = c.concluded;
+  /** Tudo que já está na agenda do mês: concluídos, sem status e os que ainda vêm */
+  const booked = done + c.noStatus + c.scheduled;
+  const max = Math.max(goal, booked, pays ?? 0);
   const pct = (n: number) => `${Math.min(100, (n / max) * 100)}%`;
-  const missing = goal - done;
+  const missing = goal - booked;
   let tip: ReactNode;
   if (done >= goal) tip = "Meta do mês alcançada. 🌿";
-  else if (left) tip = `Faltam ${missing} para a meta. Ainda há ${plural(left, "dia de atendimento", "dias de atendimento")}: cerca de ${Math.ceil(missing / left)} por dia.`;
-  else if (pays !== null) tip = done >= pays ? `O mês pagou o custo fixo e ficou ${missing} abaixo da meta.` : `Ficou abaixo dos ${pays} atendimentos que pagam o custo fixo.`;
-  else tip = `Ficou ${missing} abaixo da meta.`;
+  else if (over) {
+    const below = `${goal - done} abaixo da meta`;
+    tip = c.noStatus > 0
+      ? `Fechou ${below}, mas ${plural(c.noStatus, "atendimento ficou", "atendimentos ficaram")} sem status.`
+      : pays === null ? `Ficou ${below}.` : done >= pays ? `O mês pagou o custo fixo e ficou ${below}.` : `Ficou abaixo dos ${pays} atendimentos que pagam o custo fixo.`;
+  } else if (missing <= 0) tip = "Já há atendimentos marcados para bater a meta, se todas vierem.";
+  else tip = `Falta marcar ${missing} para bater a meta${left ? `: cerca de ${Math.ceil(missing / left)} por dia, em ${plural(left, "dia", "dias")} de atendimento` : ""}.`;
+  const parts = [
+    { key: "done", label: "Concluídos", n: done, color: "bg-primary" },
+    { key: "noStatus", label: "Já passaram, sem status", n: c.noStatus, color: "bg-ochre", action: true },
+    { key: "scheduled", label: "Agendados", n: c.scheduled, color: "bg-dusk" },
+  ].filter((x) => x.key === "done" || x.n > 0);
 
   return (
     <>
       <SectionTitle action={<Link href="/mais" className="text-xs font-medium normal-case tracking-normal text-primary">Mudar meta</Link>}>Meta do mês</SectionTitle>
       <Card className="p-4">
         <p className="font-serif text-5xl leading-none">
-          {done}
-          <span className="ml-2 font-sans text-sm text-muted-foreground">atendimentos de {goal}</span>
+          {over ? done : booked}
+          <span className="ml-2 font-sans text-sm text-muted-foreground">de {goal} atendimentos</span>
         </p>
-        <div className="relative mb-1.5 mt-4 h-2.5 rounded-full bg-muted">
-          <div className="absolute inset-y-0 left-0 rounded-full bg-primary" style={{ width: pct(done) }} />
-          {pays !== null && <span className="absolute -top-1 h-[18px] w-0.5 bg-taupe" style={{ left: pct(pays) }} aria-hidden="true" />}
+        <div className="relative mb-1.5 mt-4 h-2.5">
+          <div className="flex h-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
+            {parts.map((x) => <div key={x.key} className={x.color} style={{ width: pct(x.n) }} />)}
+          </div>
+          {pays !== null && <span className="absolute -top-1 h-[18px] w-0.5 bg-foreground/70" style={{ left: pct(pays) }} aria-hidden="true" />}
         </div>
         <div className="flex justify-between text-[0.7rem] text-muted-foreground">
           <span>{pays !== null ? `${pays} pagam o mês ${done >= pays ? "✓" : ""}` : "\u00a0"}</span>
           <span>meta {goal}</span>
         </div>
+        <ul className="mt-3 space-y-1 text-sm">
+          {parts.map((x) => (
+            <li key={x.key} className="flex items-center justify-between gap-3">
+              <span className="flex items-center gap-1.5 text-muted-foreground"><span className={cx("h-2 w-2 shrink-0 rounded-full", x.color)} aria-hidden="true" /> {x.label}</span>
+              <span className="tabular-nums">
+                {x.action && <Link href="/agenda?pendentes=1" className="mr-2.5 text-xs font-medium text-primary">Resolver</Link>}
+                <span className="font-medium">{x.n}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
         <Tip>{tip}</Tip>
 
         {breakEven?.missing === "fixas" && (
@@ -292,7 +362,7 @@ function Goal({ period, done, goal, breakEven }: { period: Period; done: number;
           </p>
         )}
         {breakEven?.missing === "ticket" && (
-          <p className="mt-3 text-xs text-muted-foreground">Ainda não há atendimentos pagos nos últimos 90 dias para calcular quantos pagam o mês.</p>
+          <p className="mt-3 text-xs text-muted-foreground">Ainda não há atendimentos concluídos nos últimos 90 dias para calcular quantos pagam o mês.</p>
         )}
         {breakEven && !breakEven.missing && (
           <>
@@ -302,7 +372,7 @@ function Goal({ period, done, goal, breakEven }: { period: Period; done: number;
             {how && (
               <div className="mt-2 space-y-1 rounded-xl bg-muted/60 px-3 py-2.5 text-xs text-muted-foreground">
                 <p className="flex justify-between"><span>Despesas fixas do mês</span><span className="font-medium text-foreground">{brlRound(breakEven.fixed)}</span></p>
-                <p className="flex justify-between"><span>Ticket médio (últimos 90 dias)</span><span className="font-medium text-foreground">{brlRound(breakEven.ticket)}</span></p>
+                <p className="flex justify-between"><span>Valor médio por visita (últimos 90 dias)</span><span className="font-medium text-foreground">{brlRound(breakEven.ticket)}</span></p>
                 <p className="flex justify-between"><span>− imposto e maquininha ({Math.round(FEES_RATE * 1000) / 10}%)</span><span>{brlRound(breakEven.ticket * FEES_RATE)}</span></p>
                 {breakEven.productsPer > 0 && (
                   <p className="flex justify-between"><span>− produtos por atendimento</span><span>{brlRound(breakEven.productsPer)}</span></p>
@@ -318,25 +388,23 @@ function Goal({ period, done, goal, breakEven }: { period: Period; done: number;
   );
 }
 
-function Kpi({ label, value, now, before, absolute, points, lowerIsBetter }: {
+function Kpi({ label, value, hint, now, before, points, lowerIsBetter }: {
   label: string;
   value: string;
+  hint?: string;
   now: number | null;
   before: number | null | undefined;
-  absolute?: boolean;
   points?: boolean;
   lowerIsBetter?: boolean;
 }) {
   let change: ReactNode = null;
   if (now !== null && before !== null && before !== undefined) {
-    const diff = now - before;
-    if (Math.abs(diff) >= 0.5 && (absolute || points || before > 0)) {
+    const diff = Math.round(points ? now - before : before > 0 ? ((now - before) / before) * 100 : 0);
+    if (diff !== 0) {
       const up = diff > 0;
-      const good = lowerIsBetter ? !up : up;
-      const text = absolute ? `${Math.abs(Math.round(diff))}` : points ? `${Math.abs(Math.round(diff))} p.p.` : `${Math.abs(Math.round((diff / before) * 100))}%`;
       change = (
-        <span className={cx("text-[0.7rem] font-semibold", good ? "text-primary" : "text-terracotta")}>
-          {up ? "▲" : "▼"} {text}
+        <span className={cx("whitespace-nowrap text-[0.7rem] font-semibold", up !== !!lowerIsBetter ? "text-primary" : "text-terracotta")}>
+          {up ? "▲" : "▼"} {Math.abs(diff)}{points ? " p.p." : "%"}
         </span>
       );
     }
@@ -347,13 +415,14 @@ function Kpi({ label, value, now, before, absolute, points, lowerIsBetter }: {
       <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
         {label} {change}
       </p>
+      {hint && <p className="mt-0.5 text-[0.7rem] text-muted-foreground">{hint}</p>}
     </Card>
   );
 }
 
-function Chips<T extends string>({ value, onChange, options }: { value: T; onChange: (v: T) => void; options: [T, string][] }) {
+function Chips<T extends string>({ value, onChange, options, label }: { label?: string; value: T; onChange: (v: T) => void; options: [T, string][] }) {
   return (
-    <div className="mb-3 flex gap-1.5" role="radiogroup">
+    <div className="mb-3 flex gap-1.5" role="radiogroup" aria-label={label}>
       {options.map(([v, label]) => (
         <button
           key={v}
@@ -414,21 +483,20 @@ function Tip({ children }: { children: ReactNode }) {
   return <p className="mt-3 rounded-xl bg-primary/10 px-3 py-2 text-[0.8rem] leading-snug text-primary">{children}</p>;
 }
 
-function NewVsReturning({ novas, voltaram }: { novas: number; voltaram: number }) {
-  const total = novas + voltaram;
-  if (!total) return <Card className="p-4 text-sm text-muted-foreground">Nenhuma cliente atendida neste período.</Card>;
-  const pctBack = Math.round((voltaram / total) * 100);
+function Loyalty({ seen, cameBack, novas, period }: Analytics["loyalty"] & { period: Period }) {
+  if (!seen) return <Card className="p-4 text-sm text-muted-foreground">Nenhuma cliente atendida neste período.</Card>;
+  const pct = Math.round((cameBack / seen) * 100);
   return (
     <Card className="p-4">
-      <div className="flex justify-between text-sm">
-        <span><strong>{novas}</strong> {novas === 1 ? "nova" : "novas"}</span>
-        <span><strong>{voltaram}</strong> voltaram</span>
+      <p className="font-serif text-3xl leading-none">
+        {cameBack} <span className="font-sans text-sm text-muted-foreground">de {plural(seen, "cliente atendida", "clientes atendidas")}</span>
+      </p>
+      <div className="my-2.5 h-3 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+        <div className="h-full bg-primary" style={{ width: `${pct}%` }} />
       </div>
-      <div className="my-2 flex h-3 overflow-hidden rounded-full bg-muted">
-        <div className="bg-sand" style={{ width: `${100 - pctBack}%` }} />
-        <div className="bg-primary" style={{ width: `${pctBack}%` }} />
-      </div>
-      <p className="text-xs text-muted-foreground">{pctBack}% das clientes atendidas já tinham vindo antes.</p>
+      <p className="text-xs text-muted-foreground">
+        {pct}% já vieram mais de uma vez.{period.kind !== "tudo" && ` ${novas === 0 ? "Nenhuma é nova" : novas === 1 ? "1 é nova" : `${novas} são novas`} ${period.kind === "mes" ? "neste mês" : "neste ano"}.`}
+      </p>
     </Card>
   );
 }
@@ -452,16 +520,18 @@ function Heat({ heat }: { heat: number[][] }) {
               <span
                 key={d}
                 title={`${DAYS[d]} · ${label}: ${heat[d][s]}`}
-                className="h-6 rounded-md"
-                style={{ background: heat[d][s] ? `hsl(var(--primary) / ${0.15 + 0.85 * (heat[d][s] / max)})` : "hsl(var(--muted))" }}
-              />
+                className={cx("grid h-7 place-items-center rounded-md text-xs font-medium tabular-nums", heat[d][s] ? "text-foreground" : "text-muted-foreground")}
+                style={{ background: heat[d][s] ? `hsl(var(--primary) / ${0.08 + 0.37 * (heat[d][s] / max)})` : "hsl(var(--muted))" }}
+              >
+                {heat[d][s]}
+              </span>
             ))}
           </Row>
         ))}
       </div>
       {total >= 8 && busiest.length > 0 && (
         <Tip>
-          Mais cheio: {busiest.map(say).join(" e ")}. Com espaço: {quiet.map(say).join(" e ")}: bom momento para uma ação ou um convite.
+          Mais cheio: {busiest.map(say).join(" e ")}. Mais vazio: {quiet.map(say).join(" e ")}: bom momento para uma ação ou um convite.
         </Tip>
       )}
     </Card>
@@ -537,9 +607,8 @@ function Lapsed({ items }: { items: Opportunities["lapsed"] }) {
 }
 
 /** Pedir avaliação no Google para todas que já vieram (uma vez por cliente) */
-function Reviews({ reviews }: { reviews: Opportunities["reviews"] }) {
+function Reviews({ reviews, asked, setAsked }: { reviews: Opportunities["reviews"]; asked: Set<string>; setAsked: Dispatch<SetStateAction<Set<string>>> }) {
   const toast = useToast();
-  const [asked, setAsked] = useState<Set<string>>(new Set());
   const [all, setAll] = useState(false);
   const list = reviews.toAsk.filter((c) => !asked.has(c.id));
   const shown = all ? list : list.slice(0, TOP);

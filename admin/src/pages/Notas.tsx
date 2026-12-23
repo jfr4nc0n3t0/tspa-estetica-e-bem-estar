@@ -30,7 +30,7 @@ import {
 import { useLoad } from "../lib/hooks";
 import { INVOICE_FILE_COLS, deleteInvoiceFile, invoiceShareLink, type InvoiceFileOwner } from "../lib/invoiceFiles";
 import type { NfseInfo } from "../lib/nfse";
-import { run, supabase } from "../lib/supabase";
+import { fetchAll, run, supabase } from "../lib/supabase";
 import {
   APPOINTMENT_PAYMENT_LABEL,
   PAYMENT_LABEL,
@@ -389,16 +389,6 @@ function periodRange(p: PeriodKey, custom: { from: string; to: string }, since: 
 
 /** Busca sem acento e sem diferença de maiúsculas */
 const plain = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
-
-/** Lê tudo, de 1000 em 1000 (limite de linhas por consulta) */
-async function fetchAll<T>(make: () => { range: (from: number, to: number) => PromiseLike<{ data: unknown; error: unknown }> }): Promise<T[]> {
-  const out: T[] = [];
-  for (let i = 0; ; i += 1000) {
-    const chunk = await run<T[]>(make().range(i, i + 999));
-    out.push(...chunk);
-    if (chunk.length < 1000) return out;
-  }
-}
 
 /** Página Financeiro → Notas fiscais: pedir ao contador, registrar a nota e enviar à cliente */
 export default function Notas() {

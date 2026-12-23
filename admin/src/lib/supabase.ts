@@ -30,3 +30,13 @@ export async function run<T = any>(query: PromiseLike<{ data: unknown; error: un
   if (error) throw error;
   return data as T;
 }
+
+/** Lê tudo, de 1000 em 1000 (o Supabase corta em 1000 linhas por consulta, sem avisar). A consulta precisa de uma ordem fixa. */
+export async function fetchAll<T>(make: () => { range: (from: number, to: number) => PromiseLike<{ data: unknown; error: unknown }> }): Promise<T[]> {
+  const out: T[] = [];
+  for (let i = 0; ; i += 1000) {
+    const chunk = await run<T[]>(make().range(i, i + 999));
+    out.push(...chunk);
+    if (chunk.length < 1000) return out;
+  }
+}

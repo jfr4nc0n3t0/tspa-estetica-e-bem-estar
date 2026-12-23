@@ -16,7 +16,7 @@ import { useLoad } from "../lib/hooks";
 import { countInvoicesToRequest } from "./Notas";
 import { PrepaySheet } from "./PrepaySheet";
 import { isPending } from "../lib/pending";
-import { run, supabase } from "../lib/supabase";
+import { fetchAll, run, supabase } from "../lib/supabase";
 import {
   ACTIVE_STATUSES,
   EXPENSE_CATEGORIES,
@@ -60,7 +60,7 @@ export default function Financeiro() {
 
   const tx = useLoad(
     // Antes de carregar, lança as despesas fixas que faltam até o mês atual
-    async () => (await supabase.rpc("generate_recurring_expenses"), run(supabase.from("transactions").select("*, appointments(starts_at)").gte("date", from).lte("date", to).order("date", { ascending: false }).order("created_at", { ascending: false })) as Promise<Transaction[]>),
+    async () => (await supabase.rpc("generate_recurring_expenses"), fetchAll<Transaction>(() => supabase.from("transactions").select("*, appointments(starts_at, price)").gte("date", from).lte("date", to).order("date", { ascending: false }).order("created_at", { ascending: false }).order("id"))),
     [from, to],
   );
   const recurring = useLoad(
@@ -108,7 +108,8 @@ export default function Financeiro() {
   const totalIn = income.reduce((s, t) => s + Number(t.amount), 0);
   const totalOut = expenses.reduce((s, t) => s + Number(t.amount), 0);
   const fromAppointments = income.filter((t) => t.appointment_id);
-  const ticket = fromAppointments.length ? fromAppointments.reduce((s, t) => s + Number(t.amount), 0) / fromAppointments.length : 0;
+  // Pelo preço do atendimento: com sinal ou vale, a entrada é só uma parte dele
+  const ticket = fromAppointments.length ? fromAppointments.reduce((s, t) => s + Number(t.appointments?.price ?? t.amount), 0) / fromAppointments.length : 0;
   const paidOut = expenses.filter((t) => t.paid).reduce((s, t) => s + Number(t.amount), 0);
   const pendingList = pending.data ?? [];
   // Só vale para o período na tela (ao trocar de mês, não mostra o valor do anterior)

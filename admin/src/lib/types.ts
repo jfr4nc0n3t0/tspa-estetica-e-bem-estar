@@ -168,7 +168,7 @@ export type Transaction = {
   paid_at: string | null;
   is_sample: boolean;
   /** Atendimento ligado (só a data), quando a entrada veio da Agenda */
-  appointments?: { starts_at: string } | null;
+  appointments?: { starts_at: string; price: number } | null;
 };
 
 /** Pacote de sessões vendido para uma cliente (um serviço por pacote) */
