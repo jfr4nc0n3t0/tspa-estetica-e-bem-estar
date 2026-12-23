@@ -212,9 +212,8 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     setReview({ asked: selectedClient?.review_asked_at ?? null, done: selectedClient?.reviewed_at ?? null });
   }, [selectedClient?.id, selectedClient?.review_asked_at, selectedClient?.reviewed_at]);
 
-  async function markReview(field: "review_asked_at" | "reviewed_at") {
+  async function markReview(field: "review_asked_at" | "reviewed_at", value: string | null) {
     if (!selectedClient) return;
-    const value = toDateInput(new Date());
     setReview((r) => (field === "review_asked_at" ? { ...r, asked: value } : { ...r, done: value }));
     setClients((list) => list.map((c) => (c.id === selectedClient.id ? { ...c, [field]: value } : c)));
     const { error: reviewError } = await supabase.from("clients").update({ [field]: value }).eq("id", selectedClient.id);
@@ -599,8 +598,8 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
             whatsapp={selectedClient.whatsapp}
             asked={review.asked}
             done={review.done}
-            onAsked={() => markReview("review_asked_at")}
-            onDone={() => markReview("reviewed_at")}
+            onAsked={() => markReview("review_asked_at", toDateInput(new Date()))}
+            onDone={(v) => markReview("reviewed_at", v ? toDateInput(new Date()) : null)}
           />
         )}
         {lead && (
@@ -1028,18 +1027,18 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
   );
 }
 
-/** Atendimento concluído: pedir avaliação no Google (uma vez por cliente) */
+/** Atendimento concluído: pedir avaliação no Google (dá para pedir de novo, caso o WhatsApp tenha aberto sem querer) */
 function ReviewBox({ name, whatsapp, asked, done, onAsked, onDone }: {
   name: string;
   whatsapp: string | null;
   asked: string | null;
   done: string | null;
   onAsked: () => void;
-  onDone: () => void;
+  onDone: (done: boolean) => void;
 }) {
   const day = (d: string) => fmt(`${d}T00:00:00`, "dd/MM");
   return (
-    <div className="flex items-center gap-3 rounded-2xl border border-border/80 px-4 py-3">
+    <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-border/80 px-4 py-3">
       <Star className={done ? "h-5 w-5 shrink-0 fill-primary text-primary" : "h-5 w-5 shrink-0 text-muted-foreground"} aria-hidden="true" />
       <p className="min-w-0 flex-1 text-sm">
         <span className="font-medium">Avaliação no Google</span>
@@ -1047,25 +1046,33 @@ function ReviewBox({ name, whatsapp, asked, done, onAsked, onDone }: {
           {done ? `Avaliou em ${day(done)}` : asked ? `Pedimos em ${day(asked)} · aguardando` : "Ainda não pedimos para ela"}
         </span>
       </p>
-      {!done && !asked && whatsapp && (
-        <a
-          href={waLink(whatsapp, reviewMessage(name))}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={onAsked}
-          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-primary px-3.5 text-sm font-medium text-primary-foreground hover:bg-primary/90"
-        >
-          <Star className="h-3.5 w-3.5" /> Pedir avaliação
-        </a>
-      )}
-      {!done && asked && (
-        <button
-          type="button"
-          onClick={onDone}
-          className="inline-flex h-9 shrink-0 items-center gap-1 rounded-full border border-primary/50 px-3.5 text-sm font-medium text-primary hover:bg-primary/10"
-        >
-          <Check className="h-3.5 w-3.5" /> Ela avaliou
+      {done ? (
+        <button type="button" onClick={() => onDone(false)} className="text-xs text-muted-foreground underline-offset-2 hover:underline">
+          Desfazer
         </button>
+      ) : (
+        <div className={asked ? "flex w-full gap-2 pl-8 sm:w-auto sm:pl-0" : "flex shrink-0 gap-2"}>
+          {whatsapp && (
+            <a
+              href={waLink(whatsapp, reviewMessage(name))}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={onAsked}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-primary px-3.5 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+            >
+              <Star className="h-3.5 w-3.5" /> {asked ? "Pedir de novo" : "Pedir avaliação"}
+            </a>
+          )}
+          {asked && (
+            <button
+              type="button"
+              onClick={() => onDone(true)}
+              className="inline-flex h-9 shrink-0 items-center gap-1 rounded-full border border-primary/50 px-3.5 text-sm font-medium text-primary hover:bg-primary/10"
+            >
+              <Check className="h-3.5 w-3.5" /> Ela avaliou
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

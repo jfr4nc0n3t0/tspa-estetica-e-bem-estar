@@ -1205,7 +1205,7 @@ function ReviewRow({ whatsapp, name, asked, done, onAsked, onDone }: {
   const day = (d: string) => fmt(`${d}T00:00:00`, "dd/MM");
   return (
     <div className="mt-3 rounded-2xl border border-border/80 px-4 py-3">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Star className={cx("h-4 w-4 shrink-0", done ? "fill-primary text-primary" : "text-muted-foreground")} aria-hidden="true" />
         <p className="min-w-0 flex-1 text-sm">
           <span className="font-medium">Avaliação no Google</span>
@@ -1218,8 +1218,8 @@ function ReviewRow({ whatsapp, name, asked, done, onAsked, onDone }: {
             Desfazer
           </button>
         ) : (
-          <div className="flex shrink-0 gap-1.5">
-            {whatsapp && !asked && (
+          <div className={cx("flex gap-1.5", asked ? "w-full pl-6 sm:w-auto sm:pl-0" : "shrink-0")}>
+            {whatsapp && (
               <a
                 href={waLink(whatsapp, reviewMessage(name))}
                 target="_blank"
@@ -1227,7 +1227,7 @@ function ReviewRow({ whatsapp, name, asked, done, onAsked, onDone }: {
                 onClick={onAsked}
                 className="inline-flex h-8 items-center gap-1.5 rounded-full bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90"
               >
-                Pedir
+                {asked ? "Pedir de novo" : "Pedir"}
               </a>
             )}
             <button

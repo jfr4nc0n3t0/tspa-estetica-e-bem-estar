@@ -607,7 +607,7 @@ function Reviews({ reviews }: { reviews: Opportunities["reviews"] }) {
         </Card>
       )}
       <p className="mt-2 text-xs text-muted-foreground">
-        Ao tocar, abre o WhatsApp e a cliente sai da lista. Quando ela avaliar, marque na ficha dela (o Google não avisa o painel).
+        Ao tocar, abre o WhatsApp e a cliente sai da lista. Se tocou sem querer, dá para pedir de novo na ficha dela. Quando ela avaliar, marque na ficha dela (o Google não avisa o painel).
         Peça para todas, sem oferecer nada em troca: é a regra do Google.
       </p>
     </>
