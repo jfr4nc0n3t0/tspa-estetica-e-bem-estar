@@ -2,20 +2,25 @@ import { useState, type ReactNode } from "react";
 import { addMonths, format, isValid, parseISO } from "date-fns";
 import { Minus, Plus, X } from "lucide-react";
 import { brl, toDateInput } from "../lib/format";
-import { PAYMENT_LABEL, comboPrices, type ClientPackage, type Service } from "../lib/types";
+import { PAY_KINDS, fromKind, kindOf, paymentLabel, type PayKind, type PaymentDetail } from "../lib/fees";
+import { comboPrices, type ClientPackage, type Service } from "../lib/types";
+import { PaymentDetails } from "./PaymentDetails";
 import { ServiceSearch } from "./ServiceSearch";
 import { Button, Field, Input, Select, Textarea } from "./ui";
 
 /** Partes comuns das vendas pagas antes do atendimento: vale-presente, pacote e "Receber sem agendar" */
 
 export type SaleMethod = ClientPackage["payment_method"];
-const METHODS: SaleMethod[] = ["pix", "credito", "debito", "dinheiro"];
+/** Forma de pagamento com os dados da taxa */
+export type SalePayment = { method: SaleMethod; detail: PaymentDetail | null };
+export const PIX: SalePayment = { method: "pix", detail: null };
 const MAX_EACH = 50;
 
 /** Data vazia ou pela metade no campo: "" (em vez de quebrar a tela) */
 export const formatDay = (date: Date, pattern: string) => (isValid(date) ? format(date, pattern) : "");
 export const longDay = (date: string) => formatDay(parseISO(date), "dd/MM/yyyy");
-export const toNumber = (text: string) => Number(text.trim().replace(",", "."));
+/** "1234,50", "1.234,50" e "1.200" (ponto seguido de 3 números é milhar) */
+export const toNumber = (text: string) => Number(text.trim().replace(/\.(?=\d{3}(\D|$))/g, "").replace(",", "."));
 
 /** − 2 +, com o número também digitável */
 export function Stepper({ value, onChange, min = 1, max = MAX_EACH, label }: { value: number; onChange: (n: number) => void; min?: number; max?: number; label: string }) {
@@ -126,11 +131,13 @@ export function CarePicker({ totals, services, onItems, customAmount, onCustomAm
 }
 
 /** "Pix, pago hoje" numa linha; "Alterar" abre os campos (mais os de `children`) */
-export function PaymentSection({ open, onOpen, method, onMethod, paidAt, onPaidAt, detail, children }: {
+export function PaymentSection({ open, onOpen, payment, onPayment, amount, paidAt, onPaidAt, detail, children }: {
   open: boolean;
   onOpen: () => void;
-  method: SaleMethod;
-  onMethod: (m: SaleMethod) => void;
+  payment: SalePayment;
+  onPayment: (p: SalePayment) => void;
+  /** Valor pago, para mostrar a taxa */
+  amount: number;
   paidAt: string;
   onPaidAt: (date: string) => void;
   /** Segunda linha do resumo */
@@ -143,19 +150,20 @@ export function PaymentSection({ open, onOpen, method, onMethod, paidAt, onPaidA
       {open ? (
         <div className="grid grid-cols-2 gap-3">
           <Field label="Forma">
-            <Select value={method} onChange={(e) => onMethod(e.target.value as SaleMethod)}>
-              {METHODS.map((m) => <option key={m} value={m}>{PAYMENT_LABEL[m]}</option>)}
+            <Select value={kindOf(payment.method, payment.detail)} onChange={(e) => onPayment(fromKind(e.target.value as PayKind))}>
+              {PAY_KINDS.map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}
             </Select>
           </Field>
           <Field label="Pago em">
             <Input type="date" value={paidAt} max={toDateInput(new Date())} onChange={(e) => onPaidAt(e.target.value)} />
           </Field>
+          <PaymentDetails className="col-span-2" method={payment.method} detail={payment.detail} onChange={(detail) => onPayment({ ...payment, detail })} amount={amount} />
           {children}
         </div>
       ) : (
         <div className="flex items-center justify-between gap-3 rounded-xl border border-input bg-card py-2 pl-3.5 pr-2">
           <div>
-            <p className="font-medium">{PAYMENT_LABEL[method]}, pago hoje</p>
+            <p className="font-medium">{paymentLabel(payment.method, payment.detail)}, pago hoje</p>
             {detail && <p className="text-sm text-muted-foreground">{detail}</p>}
           </div>
           <button type="button" onClick={onOpen} className="h-10 rounded-full px-3 text-sm font-medium text-primary hover:bg-muted">

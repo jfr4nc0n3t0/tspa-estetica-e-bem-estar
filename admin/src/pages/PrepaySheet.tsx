@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ClientSearch, type ClientSearchOption } from "../components/ClientSearch";
-import { CarePicker, PaymentSection, SaleFooter, ValiditySection, careTotals, toNumber, validityDate, type CareItem, type SaleMethod, type Validity } from "../components/SaleForm";
+import { CarePicker, PIX, PaymentSection, SaleFooter, ValiditySection, careTotals, toNumber, validityDate, type CareItem, type SalePayment, type Validity } from "../components/SaleForm";
 import { Sheet } from "../components/Sheet";
 import { useToast } from "../components/Toast";
 import { Field, Input, Segmented } from "../components/ui";
@@ -44,7 +44,7 @@ export function PrepaySheet({
   const [customAmount, setCustomAmount] = useState<string | null>(null);
   const [freeAmount, setFreeAmount] = useState("");
   const [payOpen, setPayOpen] = useState(false);
-  const [method, setMethod] = useState<SaleMethod>("pix");
+  const [payment, setPayment] = useState<SalePayment>(PIX);
   const [paidAt, setPaidAt] = useState(today);
   const [validity, setValidity] = useState<Validity>({ months: 6 });
   const [saving, setSaving] = useState(false);
@@ -58,7 +58,7 @@ export function PrepaySheet({
     setCustomAmount(null);
     setFreeAmount("");
     setPayOpen(false);
-    setMethod("pix");
+    setPayment(PIX);
     setPaidAt(toDateInput(new Date()));
     setValidity({ months: 6 });
     setError(null);
@@ -71,7 +71,7 @@ export function PrepaySheet({
   }, [open, client?.id]);
 
   // Corrigiu alguma coisa: o aviso de erro sai
-  useEffect(() => setError(null), [clientId, mode, items, customAmount, freeAmount, method, paidAt, validity]);
+  useEffect(() => setError(null), [clientId, mode, items, customAmount, freeAmount, payment, paidAt, validity]);
 
   // Cada repetição é outra visita: só cuidados diferentes contam como "junto com outro"
   const totals = careTotals(items, services, false);
@@ -111,7 +111,8 @@ export function PrepaySheet({
             quantity: ids.length,
             amount,
             paid_at: paidAt,
-            payment_method: method,
+            payment_method: payment.method,
+            payment_detail: payment.detail,
             gift_date: paidAt,
             expires_at: expiry ?? FAR_EXPIRY,
           }),
@@ -127,7 +128,8 @@ export function PrepaySheet({
             sessions: only.qty,
             price: amount,
             paid_at: paidAt,
-            payment_method: method,
+            payment_method: payment.method,
+            payment_detail: payment.detail,
             expires_at: expiry,
             notes: "Recebido sem agendar",
           }),
@@ -142,7 +144,8 @@ export function PrepaySheet({
             description: "Crédito",
             amount,
             paid_at: paidAt,
-            payment_method: method,
+            payment_method: payment.method,
+            payment_detail: payment.detail,
             gift_date: paidAt,
             expires_at: expiry,
           }),
@@ -196,7 +199,7 @@ export function PrepaySheet({
             )}
           </div>
         </section>
-        <PaymentSection open={payOpen} onOpen={() => setPayOpen(true)} method={method} onMethod={setMethod} paidAt={paidAt} onPaidAt={setPaidAt} />
+        <PaymentSection open={payOpen} onOpen={() => setPayOpen(true)} payment={payment} onPayment={setPayment} amount={amount} paidAt={paidAt} onPaidAt={setPaidAt} />
         <ValiditySection value={effectiveValidity} onChange={setValidity} paidAt={paidAt || today} periods={canBeEndless ? [...PERIODS, 0] : PERIODS} />
       </div>
     </Sheet>

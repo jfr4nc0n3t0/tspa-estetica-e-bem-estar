@@ -10,11 +10,12 @@ import { Button, ErrorBox, cx } from "../components/ui";
 import { useAppData } from "../lib/appData";
 import { cap, brl, firstName, fmt, plural } from "../lib/format";
 import { expiryNote, expiryText } from "../lib/clients";
+import { paymentLabel } from "../lib/fees";
 import { friendlyError } from "../lib/errors";
 import { giftIsValue, giftServiceIds, giftUserId } from "../lib/giftCards";
 import { useLoad } from "../lib/hooks";
 import { run, supabase } from "../lib/supabase";
-import { PAYMENT_LABEL, type GiftCardUsage, type Service, type Status } from "../lib/types";
+import { type GiftCardUsage, type Service, type Status } from "../lib/types";
 import { giftCardMessage, waLink } from "../lib/whatsapp";
 import { GiftCardSheet } from "./GiftCardSheet";
 
@@ -263,7 +264,7 @@ function GiftDetails({ initial, onClose, onChanged }: { initial: GiftCardUsage; 
                 </>
               )}
               <dt>Pago</dt>
-              <dd>{brl(amount)}, {PAYMENT_LABEL[g.payment_method]}, em {fmt(`${g.paid_at}T00:00:00`, "dd/MM/yy")}</dd>
+              <dd>{brl(amount)}, {paymentLabel(g.payment_method, g.payment_detail)}, em {fmt(`${g.paid_at}T00:00:00`, "dd/MM/yy")}</dd>
               {active && expiryNote(g.expires_at) && (
                 <>
                   <dt>Vale até</dt>

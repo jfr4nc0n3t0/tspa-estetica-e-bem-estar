@@ -134,6 +134,11 @@ Depois de mudar: **Deployments** → **Retry deployment**.
 - **Fechamento:** nenhum atendimento passa do horário de fechamento.
 - **Cancelado/Faltou** liberam o horário.
 - **Pago:** marcar "Pago" cria a entrada no Financeiro; desmarcar (ou cancelar) remove.
+- **Taxas do cartão:** cada entrada guarda a taxa da maquininha ou do link, pela bandeira, pelas parcelas e por
+  quem paga o acréscimo do parcelado. O Financeiro e o relatório em PDF mostram o valor já sem ela; a nota fiscal
+  continua pelo valor cheio. As taxas ficam em **Financeiro → Taxas do cartão**, e mudar só vale para os próximos
+  pagamentos (dá para refazer os já lançados). A conta está em `src/lib/fees.ts` e em `payment_fee`, no `schema.sql`.
+- **Calculadora:** simula o que a cliente paga em cada forma e parcela e o que o TSpa recebe. Não salva nada.
 - Essas regras valem no painel **e** no banco de dados, então nada passa por engano.
 
 ## Testar no computador com Docker (sem conta no Supabase)

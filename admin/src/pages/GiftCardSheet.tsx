@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { addDays, parseISO } from "date-fns";
 import type { ClientSearchOption } from "../components/ClientSearch";
 import { NO_PERSON, PersonPicker, samePerson, type Person } from "../components/PersonPicker";
-import { CarePicker, NotesField, PaymentSection, SaleFooter, careTotals, formatDay, longDay, toNumber, type CareItem, type SaleMethod } from "../components/SaleForm";
+import { CarePicker, NotesField, PIX, PaymentSection, SaleFooter, careTotals, formatDay, longDay, toNumber, type CareItem, type SalePayment } from "../components/SaleForm";
 import { Sheet } from "../components/Sheet";
 import { useToast } from "../components/Toast";
 import { Field, Input, Segmented } from "../components/ui";
@@ -50,7 +50,7 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId: fixedBuyerId, b
   const [customAmount, setCustomAmount] = useState<string | null>(null);
   const [freeAmount, setFreeAmount] = useState("");
   const [payOpen, setPayOpen] = useState(false);
-  const [method, setMethod] = useState<SaleMethod>("pix");
+  const [payment, setPayment] = useState<SalePayment>(PIX);
   const [paidAt, setPaidAt] = useState(today);
   const [giftDate, setGiftDate] = useState(today);
   /** Só na edição: a validade muda direto (prorrogar) */
@@ -78,7 +78,7 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId: fixedBuyerId, b
     setCustomAmount(gift ? String(gift.amount) : null);
     setFreeAmount(gift ? String(gift.amount) : "");
     setPayOpen(Boolean(gift));
-    setMethod(gift?.payment_method ?? "pix");
+    setPayment(gift ? { method: gift.payment_method, detail: gift.payment_detail ?? null } : PIX);
     setPaidAt(gift?.paid_at ?? today);
     setGiftDate(gift?.gift_date ?? today);
     setValidUntil(gift?.expires_at ?? "");
@@ -88,7 +88,7 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId: fixedBuyerId, b
   }, [open, gift?.id]);
 
   // Corrigiu alguma coisa: o aviso de erro sai
-  useEffect(() => setError(null), [buyer, recipient, shared, mode, items, customAmount, freeAmount, method, paidAt, giftDate, validUntil]);
+  useEffect(() => setError(null), [buyer, recipient, shared, mode, items, customAmount, freeAmount, payment, paidAt, giftDate, validUntil]);
 
   const totals = careTotals(items, services, true);
   const { ids, sum } = totals;
@@ -163,7 +163,8 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId: fixedBuyerId, b
         quantity: mode === "valor" ? 1 : Math.max(1, ids.length || (gift?.service_ids?.length ?? 1)),
         amount,
         paid_at: paidAt,
-        payment_method: method,
+        payment_method: payment.method,
+        payment_detail: payment.detail,
         gift_date: giftDate,
         expires_at: expiresAt,
         notes: notes.trim() || null,
@@ -268,8 +269,9 @@ export function GiftCardSheet({ open, onClose, onSaved, buyerId: fixedBuyerId, b
           <PaymentSection
             open={payOpen}
             onOpen={() => setPayOpen(true)}
-            method={method}
-            onMethod={setMethod}
+            payment={payment}
+            onPayment={setPayment}
+            amount={amount}
             paidAt={paidAt}
             onPaidAt={setPaidAt}
             detail={`Vale até ${longDay(expiresAt)}`}

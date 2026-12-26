@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Ellipsis, X } from "lucide-react";
 import { Popover } from "../components/Popover";
-import { NotesField, PaymentSection, SaleFooter, Stepper, ValiditySection, toNumber, validityDate, validityOf, type SaleMethod, type Validity } from "../components/SaleForm";
+import { NotesField, PIX, PaymentSection, SaleFooter, Stepper, ValiditySection, toNumber, validityDate, validityOf, type SalePayment, type Validity } from "../components/SaleForm";
 import { ServiceSearch } from "../components/ServiceSearch";
 import { Sheet } from "../components/Sheet";
 import { useConfirm } from "../components/Confirm";
@@ -33,7 +33,7 @@ export function PackageSheet({ open, onClose, onSaved, clientId, clientName, pkg
   const [price, setPrice] = useState("");
   const [priceTouched, setPriceTouched] = useState(false);
   const [paidAt, setPaidAt] = useState(today);
-  const [method, setMethod] = useState<SaleMethod>("pix");
+  const [payment, setPayment] = useState<SalePayment>(PIX);
   const [validity, setValidity] = useState<Validity>({ months: 6 });
   const [payOpen, setPayOpen] = useState(false);
   const [notes, setNotes] = useState("");
@@ -53,7 +53,7 @@ export function PackageSheet({ open, onClose, onSaved, clientId, clientName, pkg
     setPriceTouched(Boolean(pkg));
     setPayOpen(Boolean(pkg));
     setPaidAt(pkg?.paid_at ?? today);
-    setMethod(pkg?.payment_method ?? "pix");
+    setPayment(pkg ? { method: pkg.payment_method, detail: pkg.payment_detail ?? null } : PIX);
     setValidity(pkg ? validityOf(pkg.expires_at, pkg.paid_at, PERIODS) : { months: 6 });
     setNotes(pkg?.notes ?? "");
     setNotesOpen(Boolean(pkg?.notes));
@@ -71,7 +71,7 @@ export function PackageSheet({ open, onClose, onSaved, clientId, clientName, pkg
   }, [service, sessions, priceTouched]);
 
   // Corrigiu alguma coisa: o aviso de erro sai
-  useEffect(() => setError(null), [serviceId, sessions, price, method, paidAt, validity]);
+  useEffect(() => setError(null), [serviceId, sessions, price, payment, paidAt, validity]);
 
   async function save() {
     setError(null);
@@ -93,7 +93,8 @@ export function PackageSheet({ open, onClose, onSaved, clientId, clientName, pkg
       sessions,
       price: priceNum,
       paid_at: paidAt,
-      payment_method: method,
+      payment_method: payment.method,
+      payment_detail: payment.detail,
       expires_at: expiry,
       notes: notes.trim() || null,
     };
@@ -204,7 +205,7 @@ export function PackageSheet({ open, onClose, onSaved, clientId, clientName, pkg
             </p>
           )}
         </section>
-        <PaymentSection open={payOpen} onOpen={() => setPayOpen(true)} method={method} onMethod={setMethod} paidAt={paidAt} onPaidAt={setPaidAt} />
+        <PaymentSection open={payOpen} onOpen={() => setPayOpen(true)} payment={payment} onPayment={setPayment} amount={priceNum} paidAt={paidAt} onPaidAt={setPaidAt} />
         <div className="space-y-2">
           <ValiditySection value={validity} onChange={setValidity} paidAt={paidAt || today} periods={PERIODS} />
           <NotesField open={notesOpen} onOpen={() => setNotesOpen(true)} value={notes} onChange={setNotes} placeholder="Ex.: presente de aniversário" />

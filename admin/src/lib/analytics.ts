@@ -157,6 +157,7 @@ type ApptRow = {
 
 type TxRow = {
   amount: number;
+  fee?: number | null;
   appointments: ApptRef | null;
   /** Sinal: entra no caixa separado do atendimento, mas é do mesmo serviço e da mesma cliente */
   appointment_deposits: { appointments: ApptRef | null } | null;
@@ -211,6 +212,8 @@ export type Ranked = { key: string; label: string; detail?: string; count: numbe
 export type Analytics = {
   concluded: number;
   revenue: number;
+  /** Taxas da maquininha e do link, já dentro de revenue */
+  fees: number;
   ticket: number;
   /** Horários que já passaram e têm desfecho (concluído, faltou ou cancelado); os sem status ficam de fora */
   settled: number;
@@ -245,7 +248,7 @@ export type Opportunities = {
   reviews: { done: number; waiting: number; toAsk: ClientRow[] };
 };
 
-export type Kpis = Pick<Analytics, "concluded" | "revenue" | "ticket" | "settled" | "missed" | "cancelled" | "noStatus" | "scheduled">;
+export type Kpis = Pick<Analytics, "concluded" | "revenue" | "fees" | "ticket" | "settled" | "missed" | "cancelled" | "noStatus" | "scheduled">;
 
 /** Nomes dos serviços de um atendimento (vários serviços = um por item), com o peso de cada um no valor. */
 function servicesOf(serviceIds: string[] | null, fallback: string, catalog: Map<string, Service>) {
@@ -277,7 +280,8 @@ async function fetchPeriod(p: Period) {
       supabase
         .from("transactions")
         .select(
-          "amount, appointments(client_id, service_ids, service_name), appointment_deposits(appointments(client_id, service_ids, service_name)), client_packages(client_id, service_name), gift_cards(buyer_id, kind, service_ids)",
+          // "*": a taxa (fee) vem junto quando o banco já tem a coluna
+          "*, appointments(client_id, service_ids, service_name), appointment_deposits(appointments(client_id, service_ids, service_name)), client_packages(client_id, service_name), gift_cards(buyer_id, kind, service_ids)",
         )
         .eq("kind", "entrada")
         .gte("date", day(p.start))
@@ -291,6 +295,7 @@ async function fetchPeriod(p: Period) {
 function kpisOf(appts: ApptRow[], txs: TxRow[]): Kpis {
   const visits = appts.filter((a) => a.status === "concluido");
   const revenue = txs.reduce((s, t) => s + Number(t.amount), 0);
+  const fees = txs.reduce((s, t) => s + Number(t.fee ?? 0), 0);
   const ticket = visits.length ? visits.reduce((s, a) => s + Number(a.price), 0) / visits.length : 0;
   const now = format(new Date(), "yyyy-MM-dd'T'HH:mm:ss");
   const past = appts.filter((a) => a.starts_at <= now);
@@ -298,7 +303,7 @@ function kpisOf(appts: ApptRow[], txs: TxRow[]): Kpis {
   const cancelled = past.filter((a) => a.status === "cancelado").length;
   const noStatus = appts.filter((a) => isPending(a, now)).length;
   const scheduled = appts.filter((a) => OPEN_STATUSES.includes(a.status)).length - noStatus;
-  return { concluded: visits.length, revenue, ticket, settled: visits.length + missed + cancelled, missed, cancelled, noStatus, scheduled };
+  return { concluded: visits.length, revenue, fees, ticket, settled: visits.length + missed + cancelled, missed, cancelled, noStatus, scheduled };
 }
 
 export async function loadAnalytics(p: Period, services: Service[]) {

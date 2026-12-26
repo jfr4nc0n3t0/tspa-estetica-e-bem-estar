@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
 import { addMonths, addYears, differenceInCalendarDays, endOfMonth, endOfYear, getYear, setMonth as withMonth, startOfMonth, startOfYear } from "date-fns";
-import { ArrowDownLeft, ArrowUpRight, ChevronLeft, ChevronRight, FileText, Gift, Plus, Receipt, Repeat } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, ChevronLeft, ChevronRight, CreditCard, FileDown, FileText, Gift, Plus, Receipt, Repeat } from "lucide-react";
+import { FeesSheet } from "../components/FeesSheet";
+import { PaymentDetails } from "../components/PaymentDetails";
 import { Popover } from "../components/Popover";
 import { GiftCardSheet } from "./GiftCardSheet";
 import { GiftCardsSheet, loadGiftSummary } from "./GiftCardsSheet";
@@ -10,6 +12,7 @@ import { useConfirm } from "../components/Confirm";
 import { useToast } from "../components/Toast";
 import { Badge, Button, Card, Empty, ErrorBox, Field, Input, PageHeader, SectionTitle, Segmented, Select, Spinner, Switch, cx } from "../components/ui";
 import { friendlyError } from "../lib/errors";
+import { PAY_KINDS, feeAmount, fromKind, kindOf, missingFee, netAmount, paymentLabel, type PayKind, type PaymentDetail } from "../lib/fees";
 import { brl, cap, fmt, toDateInput } from "../lib/format";
 import { useAppData } from "../lib/appData";
 import { useLoad } from "../lib/hooks";
@@ -49,6 +52,10 @@ export default function Financeiro() {
   const [sellingGift, setSellingGift] = useState(false);
   const [giftsOpen, setGiftsOpen] = useState(false);
   const [paying, setPaying] = useState<Transaction | null>(null);
+  const [feesOpen, setFeesOpen] = useState(false);
+  const [missingOpen, setMissingOpen] = useState(false);
+  const [reporting, setReporting] = useState(false);
+  const toast = useToast();
   const { settings } = useAppData();
   const [, navigate] = useLocation();
 
@@ -105,7 +112,11 @@ export default function Financeiro() {
   const list = tx.data ?? [];
   const income = list.filter((t) => t.kind === "entrada");
   const expenses = list.filter((t) => t.kind === "despesa");
-  const totalIn = income.reduce((s, t) => s + Number(t.amount), 0);
+  // O que entra é o que sobra depois da taxa da maquininha ou do link
+  const grossIn = income.reduce((s, t) => s + Number(t.amount), 0);
+  const fees = income.reduce((s, t) => s + feeAmount(t), 0);
+  const totalIn = grossIn - fees;
+  const missingFees = income.filter(missingFee);
   const totalOut = expenses.reduce((s, t) => s + Number(t.amount), 0);
   const fromAppointments = income.filter((t) => t.appointment_id);
   // Pelo preço do atendimento: com sinal ou vale, a entrada é só uma parte dele
@@ -129,7 +140,7 @@ export default function Financeiro() {
     for (const t of list) {
       const key = `${t.kind}:${t.category}`;
       const cur = map.get(key) ?? { kind: t.kind, total: 0 };
-      cur.total += Number(t.amount);
+      cur.total += netAmount(t);
       map.set(key, cur);
     }
     return [...map.entries()]
@@ -171,6 +182,20 @@ export default function Financeiro() {
   function openMonth(index: number) {
     setMonth(startOfMonth(withMonth(month, index)));
     setView("mes");
+  }
+
+  async function downloadReport() {
+    if (!due) return;
+    setReporting(true);
+    try {
+      // Só carrega o gerador de PDF quando precisa
+      const { shareReport } = await import("../lib/report");
+      await shareReport({ view, period: month, transactions: list, due: due.total, projected: projectedTotal });
+    } catch (err) {
+      toast(friendlyError(err), "error");
+    } finally {
+      setReporting(false);
+    }
   }
 
   const shift = (direction: 1 | -1) => setMonth(view === "mes" ? addMonths(month, direction) : startOfMonth(addYears(month, direction)));
@@ -229,39 +254,44 @@ export default function Financeiro() {
         title="Financeiro"
         subtitle="Entradas, despesas e o que falta receber"
         action={
-          <Popover
-            className="w-64"
-            trigger={({ open, toggle }) => (
-              <Button onClick={toggle} aria-label="Novo lançamento" aria-haspopup="menu" aria-expanded={open}>
-                <Plus className="h-4 w-4" /> <span className="hidden sm:inline">Lançamento</span>
-              </Button>
-            )}
-          >
-            {(close) => (
-              <div role="menu" className="p-1">
-                {[
-                  { label: "Entrada ou despesa", hint: "Lançamento avulso", run: () => setEditing("new") },
-                  { label: "Despesa fixa", hint: "Lançada sozinha todo mês", run: () => setEditing("new-recurring") },
-                  { label: "Receber sem agendar", hint: "A cliente pagou e marca depois", run: () => setPrepaying(true) },
-                  { label: "Vale-presente", hint: "Vender e ligar a quem comprou", run: () => setSellingGift(true) },
-                ].map((o) => (
-                  <button
-                    key={o.label}
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      close();
-                      o.run();
-                    }}
-                    className="block w-full rounded-lg px-3 py-2.5 text-left hover:bg-muted"
-                  >
-                    <span className="block text-sm font-medium">{o.label}</span>
-                    <span className="block text-xs text-muted-foreground">{o.hint}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </Popover>
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={downloadReport} loading={reporting} disabled={!tx.data || !due} aria-label="Gerar relatório em PDF">
+              {!reporting && <FileDown className="h-4 w-4" />} <span className="hidden sm:inline">Relatório</span>
+            </Button>
+            <Popover
+              className="w-64"
+              trigger={({ open, toggle }) => (
+                <Button onClick={toggle} aria-label="Novo lançamento" aria-haspopup="menu" aria-expanded={open}>
+                  <Plus className="h-4 w-4" /> <span className="hidden sm:inline">Lançamento</span>
+                </Button>
+              )}
+            >
+              {(close) => (
+                <div role="menu" className="p-1">
+                  {[
+                    { label: "Entrada ou despesa", hint: "Lançamento avulso", run: () => setEditing("new") },
+                    { label: "Despesa fixa", hint: "Lançada sozinha todo mês", run: () => setEditing("new-recurring") },
+                    { label: "Receber sem agendar", hint: "A cliente pagou e marca depois", run: () => setPrepaying(true) },
+                    { label: "Vale-presente", hint: "Vender e ligar a quem comprou", run: () => setSellingGift(true) },
+                  ].map((o) => (
+                    <button
+                      key={o.label}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        close();
+                        o.run();
+                      }}
+                      className="block w-full rounded-lg px-3 py-2.5 text-left hover:bg-muted"
+                    >
+                      <span className="block text-sm font-medium">{o.label}</span>
+                      <span className="block text-xs text-muted-foreground">{o.hint}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </Popover>
+          </div>
         }
       />
 
@@ -291,49 +321,76 @@ export default function Financeiro() {
         <Spinner />
       ) : (
         <>
-          {/* Quanto já entrou e quanto falta receber × despesas */}
+          {/* Recebido, taxas e a receber × despesas */}
           <div className="mt-4 grid gap-3 md:grid-cols-2 md:items-start">
             <Card className="p-4 sm:p-5">
-              <p className="text-sm text-muted-foreground">{periodOver ? "Entrou" : "Já entrou"} {view === "mes" ? "no mês" : "no ano"}</p>
+              <p className="text-sm text-muted-foreground">Recebido {view === "mes" ? "no mês" : "no ano"}{fees > 0 && ", sem as taxas"}</p>
               <p className="mt-0.5 text-[2rem] font-semibold leading-tight tabular-nums sm:text-4xl">{brl(totalIn)}</p>
+              {!!due && due.total > 0 && (
+                <div className="mt-3 flex h-2.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                  <div className="bg-chart-in" style={{ width: `${(totalIn / (totalIn + due.total)) * 100}%` }} />
+                  <div className="flex-1 bg-ochre" />
+                </div>
+              )}
+              {/* Demonstrativo: pagamentos − taxas + a receber = total previsto */}
+              {(fees > 0 || (!!due && due.total > 0)) && (
+                <dl className="mt-3 space-y-2 text-sm">
+                  {fees > 0 && (
+                    <>
+                      <div className="flex items-baseline justify-between gap-3">
+                        <dt className="flex items-center gap-1.5"><span className="h-2 w-2 shrink-0 rounded-full bg-chart-in" aria-hidden="true" /> Pagamentos recebidos</dt>
+                        <dd className="font-medium tabular-nums">{brl(grossIn)}</dd>
+                      </div>
+                      <div className="flex items-baseline justify-between gap-3">
+                        <dt className="pl-3.5">Taxas do cartão</dt>
+                        <dd className="font-medium tabular-nums text-danger">{brl(-fees)}</dd>
+                      </div>
+                    </>
+                  )}
+                  {!!due && due.total > 0 && (
+                    <>
+                      <div className="flex items-baseline justify-between gap-3">
+                        <dt className="flex items-center gap-1.5"><span className="h-2 w-2 shrink-0 rounded-full bg-ochre" aria-hidden="true" /> A receber</dt>
+                        <dd className="font-medium tabular-nums">{brl(due.total)}</dd>
+                      </div>
+                      {[
+                        { label: "Atendimentos concluídos, sem pagamento", value: due.done },
+                        { label: "Atendimentos passados, sem status", value: due.noStatus },
+                        { label: view === "mes" ? "Agendados até o fim do mês" : "Agendados até o fim do ano", value: due.scheduled },
+                      ]
+                        .filter((r) => r.value > 0)
+                        .map((r) => (
+                          <div key={r.label} className="!mt-1 flex items-baseline justify-between gap-3 pl-3.5 text-xs text-muted-foreground">
+                            <dt>{r.label}</dt>
+                            <dd className="tabular-nums">{brl(r.value)}</dd>
+                          </div>
+                        ))}
+                      <div className="!mt-3 border-t border-border/70 pt-3">
+                        <div className="flex items-baseline justify-between gap-3">
+                          <dt className="font-medium">Total previsto</dt>
+                          <dd className="font-semibold tabular-nums">{brl(totalIn + due.total)}</dd>
+                        </div>
+                        <p className="mt-0.5 text-xs text-muted-foreground">Os valores a receber ainda podem ter taxas.</p>
+                      </div>
+                    </>
+                  )}
+                </dl>
+              )}
               {toReceive.error ? (
                 <p className="mt-3 text-sm text-danger">
-                  Não deu para calcular o que falta receber.{" "}
+                  Não foi possível calcular os valores a receber.{" "}
                   <button type="button" onClick={toReceive.reload} className="font-medium underline">Tentar de novo</button>
                 </p>
               ) : !due ? (
-                <p className="mt-3 text-sm text-muted-foreground">Calculando o que falta receber…</p>
-              ) : due.total > 0 ? (
-                <>
-                  <div className="mt-3 flex h-2.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-                    <div className="bg-chart-in" style={{ width: `${(totalIn / (totalIn + due.total)) * 100}%` }} />
-                    <div className="flex-1 bg-ochre" />
-                  </div>
-                  <dl className="mt-3 text-sm">
-                    <div className="flex items-baseline justify-between gap-3">
-                      <dt className="flex items-center gap-1.5"><span className="h-2 w-2 shrink-0 rounded-full bg-ochre" aria-hidden="true" /> Ainda a receber</dt>
-                      <dd className="font-medium tabular-nums">{brl(due.total)}</dd>
-                    </div>
-                    {[
-                      { label: "Já atendidas, falta cobrar", value: due.done },
-                      { label: "Já passaram, sem status na Agenda", value: due.noStatus },
-                      { label: view === "mes" ? "Agendadas até o fim do mês" : "Agendadas até o fim do ano", value: due.scheduled },
-                    ]
-                      .filter((r) => r.value > 0)
-                      .map((r) => (
-                        <div key={r.label} className="mt-1 flex items-baseline justify-between gap-3 pl-3.5 text-xs text-muted-foreground">
-                          <dt>{r.label}</dt>
-                          <dd className="tabular-nums">{brl(r.value)}</dd>
-                        </div>
-                      ))}
-                    <div className="mt-3 flex items-baseline justify-between gap-3 border-t border-border/70 pt-3">
-                      <dt className="text-muted-foreground">Se todas pagarem, entra</dt>
-                      <dd className="font-medium tabular-nums">{brl(totalIn + due.total)}</dd>
-                    </div>
-                  </dl>
-                </>
-              ) : (
-                <p className="mt-3 text-sm text-muted-foreground">Nada a receber dos atendimentos {view === "mes" ? "deste mês" : "deste ano"}.</p>
+                <p className="mt-3 text-sm text-muted-foreground">Calculando os valores a receber…</p>
+              ) : due.total <= 0 && (
+                <p className="mt-3 text-sm text-muted-foreground">Nenhum valor a receber dos atendimentos {view === "mes" ? "deste mês" : "deste ano"}.</p>
+              )}
+              {missingFees.length > 0 && (
+                <p className="mt-3 rounded-xl bg-ochre/10 px-3 py-2 text-sm">
+                  {missingFees.length === 1 ? "1 pagamento no cartão ainda está sem a taxa descontada." : `${missingFees.length} pagamentos no cartão ainda estão sem a taxa descontada.`}{" "}
+                  <button type="button" onClick={() => setMissingOpen(true)} className="font-medium text-primary underline-offset-2 hover:underline">Completar</button>
+                </p>
               )}
               {view === "ano" && fromAppointments.length > 0 && (
                 <p className="mt-3 border-t border-border/70 pt-3 text-xs text-muted-foreground">
@@ -347,13 +404,13 @@ export default function Financeiro() {
                 <p className="text-muted-foreground">Despesas {view === "mes" ? "do mês" : "do ano"}</p>
                 <p className="text-base font-medium tabular-nums">{brl(totalOut)}</p>
               </div>
-              {paidOut < totalOut && <p className="mt-0.5 text-xs text-muted-foreground">{paidOut > 0 ? `${brl(totalOut - paidOut)} ainda a pagar` : "nada pago ainda"}</p>}
+              {paidOut < totalOut && <p className="mt-0.5 text-xs text-muted-foreground">{paidOut > 0 ? `${brl(totalOut - paidOut)} ainda a pagar` : "Nenhuma paga até agora"}</p>}
               <div className="mt-3 flex items-baseline justify-between gap-3 border-t border-border/70 pt-3">
                 <p className="text-muted-foreground">{!periodOver ? "Resultado parcial" : view === "mes" ? "Resultado do mês" : "Resultado do ano"}</p>
                 <p className={cx("text-base font-medium tabular-nums", result >= 0 ? "text-primary" : "text-danger")}>{brl(result)}</p>
               </div>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                {periodOver ? "Entrou" : "Já entrou"} menos todas as despesas {view === "mes" ? "do mês" : "do ano"}{paidOut < totalOut ? ", pagas ou não" : ""}
+                Recebido{fees > 0 && ", sem as taxas,"} menos todas as despesas {view === "mes" ? "do mês" : "do ano"}{paidOut < totalOut ? ", pagas ou não" : ""}
               </p>
               {projected.length > 0 && (
                 <p className="mt-3 flex items-center gap-1.5 border-t border-border/70 pt-3 text-xs text-muted-foreground">
@@ -484,12 +541,16 @@ export default function Financeiro() {
                             <p className="truncate font-medium">{t.description || t.category}</p>
                             <p className="flex items-center gap-1.5 truncate text-xs text-muted-foreground">
                               {t.category}
-                              {t.payment_method && ` · ${PAYMENT_LABEL[t.payment_method]}`}
+                              {t.payment_method && ` · ${t.kind === "entrada" ? paymentLabel(t.payment_method, t.payment_detail) : PAYMENT_LABEL[t.payment_method]}`}
                               {t.recurring_id && <Repeat className="h-3 w-3 shrink-0" aria-label="fixa" />}
                             </p>
                           </div>
-                          <span className={cx("font-semibold tabular-nums", t.kind === "entrada" ? "text-primary" : "text-taupe")}>
-                            {t.kind === "entrada" ? "+" : "−"} {brl(t.amount)}
+                          <span className="shrink-0 text-right">
+                            <span className={cx("block font-semibold tabular-nums", t.kind === "entrada" ? "text-primary" : "text-taupe")}>
+                              {t.kind === "entrada" ? "+" : "−"} {brl(netAmount(t))}
+                            </span>
+                            {feeAmount(t) > 0 && <span className="block text-xs tabular-nums text-muted-foreground">de {brl(t.amount)}</span>}
+                            {missingFee(t) && <span className="block text-xs text-ochre">sem a taxa</span>}
                           </span>
                         </button>
                       ))}
@@ -537,12 +598,27 @@ export default function Financeiro() {
                   </span>
                   <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
                 </button>
+                <button type="button" onClick={() => setFeesOpen(true)} className="flex w-full items-center gap-3 px-4 py-3.5 text-left hover:bg-muted/50">
+                  <CreditCard className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-medium">Taxas do cartão</span>
+                    <span className="block text-sm text-muted-foreground">Maquininha e link de pagamento</span>
+                  </span>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                </button>
               </Card>
             </>
           )}
         </>
       )}
 
+      <FeesSheet open={feesOpen} onClose={() => setFeesOpen(false)} onSaved={reloadAll} />
+      <MissingFeesSheet
+        open={missingOpen && editing === null}
+        items={missingFees}
+        onClose={() => setMissingOpen(false)}
+        onOpen={setEditing}
+      />
       <PaySheet transaction={paying} today={today} onClose={() => setPaying(null)} onSaved={reloadAll} />
       <ReceiveSheet appointment={receiving} onClose={() => setReceiving(null)} onSaved={reloadAll} />
       <GiftCardSheet open={sellingGift} onClose={() => setSellingGift(false)} onSaved={reloadAll} gift={null} />
@@ -592,7 +668,7 @@ function YearOverview({ year, transactions, onMonth }: { year: number; transacti
       Array.from({ length: 12 }, (_, i) => {
         const prefix = `${year}-${String(i + 1).padStart(2, "0")}`;
         const inMonth = transactions.filter((t) => t.date.startsWith(prefix));
-        const entradas = inMonth.filter((t) => t.kind === "entrada").reduce((s, t) => s + Number(t.amount), 0);
+        const entradas = inMonth.filter((t) => t.kind === "entrada").reduce((s, t) => s + netAmount(t), 0);
         const despesas = inMonth.filter((t) => t.kind === "despesa").reduce((s, t) => s + Number(t.amount), 0);
         return { i, date: new Date(year, i, 1), entradas, despesas, resultado: entradas - despesas, count: inMonth.length };
       }),
@@ -738,6 +814,8 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
   const [category, setCategory] = useState<string>(EXPENSE_CATEGORIES[0]);
   const [description, setDescription] = useState("");
   const [payment, setPayment] = useState<PaymentMethod | "">("");
+  /** Entrada: maquininha ou link, bandeira e parcelas (para descontar a taxa) */
+  const [detail, setDetail] = useState<PaymentDetail | null>(null);
   const [repeat, setRepeat] = useState(false);
   const [paid, setPaid] = useState(true);
   /** Dia do pagamento; vazio = a data (ou hoje, se ela ainda não chegou) */
@@ -758,6 +836,7 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
     setCategory(transaction?.category ?? EXPENSE_CATEGORIES[0]);
     setDescription(transaction?.description ?? "");
     setPayment(transaction?.payment_method ?? "");
+    setDetail(transaction?.payment_detail ?? null);
     setRepeat(!transaction && defaultRecurring);
     // Avulsa nova já entra paga; a fixa entra a pagar (como as dos próximos meses)
     setPaid(transaction ? transaction.paid : !defaultRecurring);
@@ -770,6 +849,37 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
   function changeKind(next: Transaction["kind"]) {
     setKind(next);
     setCategory(next === "despesa" ? EXPENSE_CATEGORIES[0] : INCOME_CATEGORIES[0]);
+    setDetail(null);
+  }
+
+  /** De onde veio a entrada (atendimento, sinal, pacote ou vale): a forma de pagamento também muda lá, senão voltaria na próxima edição */
+  async function savePaymentAtSource() {
+    if (!transaction) return;
+    const source = transaction.appointment_id
+      ? { table: "appointments", id: transaction.appointment_id }
+      : transaction.deposit_id
+        ? { table: "appointment_deposits", id: transaction.deposit_id }
+        : transaction.package_id
+          ? { table: "client_packages", id: transaction.package_id }
+          : transaction.gift_card_id
+            ? { table: "gift_cards", id: transaction.gift_card_id }
+            : null;
+    if (source && payment) await run(supabase.from(source.table).update({ payment_method: payment, payment_detail: detail }).eq("id", source.id));
+  }
+
+  async function savePayment() {
+    setSaving(true);
+    setError(null);
+    try {
+      await savePaymentAtSource();
+      toast("Pagamento atualizado.");
+      onSaved();
+      onClose();
+    } catch (err) {
+      setError(friendlyError(err));
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function save() {
@@ -787,10 +897,12 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
       payment_method: payment || null,
       paid: isPaid,
       paid_at: kind === "despesa" && isPaid ? paidAt || defaultPaidAt : null,
+      ...(kind === "entrada" ? { payment_detail: detail } : {}),
     };
     let createdRecurring: string | null = null;
     try {
       if (transaction) {
+        if (kind === "entrada") await savePaymentAtSource();
         await run(supabase.from("transactions").update(payload).eq("id", transaction.id));
       } else if (repeat && kind === "despesa") {
         // Cria a despesa fixa e já lança este mês; os próximos o banco lança sozinho
@@ -854,7 +966,9 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
       onClose={onClose}
       title={transaction ? "Lançamento" : repeat ? "Nova despesa fixa" : "Novo lançamento"}
       footer={
-        fromAgenda ? undefined : (
+        fromAgenda ? (
+          <Button className="w-full" onClick={savePayment} loading={saving}>Salvar pagamento</Button>
+        ) : (
           <div className="flex gap-2">
             {transaction && <Button variant="danger" onClick={remove} disabled={saving}>Excluir</Button>}
             <Button className="ml-auto min-w-28" onClick={save} loading={saving}>Salvar</Button>
@@ -867,11 +981,13 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
           <p className="text-lg font-medium">{transaction?.description}</p>
           <p className="text-muted-foreground">
             {brl(transaction?.amount)} · {transaction && fmt(transaction.date, "dd/MM/yyyy")}
-            {transaction?.payment_method && ` · ${PAYMENT_LABEL[transaction.payment_method]}`}
+            {transaction && feeAmount(transaction) > 0 && ` · ${brl(netAmount(transaction))} depois da taxa`}
           </p>
+          <IncomePayment payment={payment} detail={detail} amount={Number(transaction?.amount ?? 0)} onChange={(m, d) => { setPayment(m); setDetail(d); }} />
           <p className="rounded-xl bg-muted px-3.5 py-3">
             Esta entrada foi criada pelo agendamento marcado como pago. Para mudar o valor ou removê-la, edite o agendamento na Agenda.
           </p>
+          {error && <p className="rounded-xl bg-danger/10 px-3.5 py-3 text-sm text-danger">{error}</p>}
         </div>
       ) : (
         <div className="space-y-4">
@@ -892,12 +1008,16 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
           <Field label="Descrição">
             <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder={kind === "despesa" ? "Ex.: óleos essenciais" : "Ex.: venda de vale-presente"} />
           </Field>
-          <Field label="Forma de pagamento">
-            <Select value={payment} onChange={(e) => setPayment(e.target.value as PaymentMethod | "")}>
-              <option value="">—</option>
-              {(Object.keys(PAYMENT_LABEL) as PaymentMethod[]).map((p) => <option key={p} value={p}>{PAYMENT_LABEL[p]}</option>)}
-            </Select>
-          </Field>
+          {kind === "entrada" ? (
+            <IncomePayment payment={payment} detail={detail} amount={Number(amount.replace(",", "."))} onChange={(m, d) => { setPayment(m); setDetail(d); }} optional />
+          ) : (
+            <Field label="Forma de pagamento">
+              <Select value={payment} onChange={(e) => setPayment(e.target.value as PaymentMethod | "")}>
+                <option value="">—</option>
+                {(Object.keys(PAYMENT_LABEL) as PaymentMethod[]).map((p) => <option key={p} value={p}>{PAYMENT_LABEL[p]}</option>)}
+              </Select>
+            </Field>
+          )}
           {!transaction && kind === "despesa" && (
             <div className="rounded-xl bg-muted/60 px-4 py-3">
               <Switch
@@ -938,6 +1058,67 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
           )}
           {error && <p className="rounded-xl bg-danger/10 px-3.5 py-3 text-sm text-danger">{error}</p>}
         </div>
+      )}
+    </Sheet>
+  );
+}
+
+/** Forma de pagamento de uma entrada, com o que falta para descontar a taxa */
+function IncomePayment({ payment, detail, amount, onChange, optional }: {
+  payment: PaymentMethod | "";
+  detail: PaymentDetail | null;
+  amount: number;
+  onChange: (method: PaymentMethod | "", detail: PaymentDetail | null) => void;
+  optional?: boolean;
+}) {
+  const cash = payment === "" || payment === "pacote" ? null : payment;
+  return (
+    <div className="space-y-3">
+      <Field label="Forma de pagamento">
+        <Select
+          value={cash ? kindOf(cash, detail) : payment}
+          onChange={(e) => {
+            const v = e.target.value;
+            if (v === "" || v === "pacote") return onChange(v, null);
+            const next = fromKind(v as PayKind);
+            onChange(next.method, next.detail);
+          }}
+        >
+          {(optional || payment === "") && <option value="">—</option>}
+          {PAY_KINDS.map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}
+          {payment === "pacote" && <option value="pacote">{PAYMENT_LABEL.pacote}</option>}
+        </Select>
+      </Field>
+      {cash && <PaymentDetails method={cash} detail={detail} onChange={(d) => onChange(cash, d)} amount={amount} />}
+    </div>
+  );
+}
+
+/** Pagamentos no cartão sem bandeira ou parcelas: tocar abre para completar */
+function MissingFeesSheet({ open, items, onClose, onOpen }: { open: boolean; items: Transaction[]; onClose: () => void; onOpen: (t: Transaction) => void }) {
+  return (
+    <Sheet open={open} onClose={onClose} title="Completar taxas">
+      {items.length === 0 ? (
+        <p className="text-sm text-muted-foreground">Tudo certo: todos os pagamentos no cartão já têm a taxa descontada.</p>
+      ) : (
+        <>
+          <p className="mb-3 text-sm text-muted-foreground">Falta a bandeira ou as parcelas. Enquanto isso, o valor conta inteiro.</p>
+          <Card className="divide-y divide-border/70">
+            {items.map((t) => (
+              <button key={t.id} type="button" onClick={() => onOpen(t)} className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-muted/50">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-medium">{t.description || t.category}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {fmt(t.date, "dd/MM/yyyy")}
+                    {t.payment_method && ` · ${paymentLabel(t.payment_method, t.payment_detail)}`}
+                  </p>
+                </div>
+                <span className="tabular-nums">{brl(t.amount)}</span>
+                <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+              </button>
+            ))}
+          </Card>
+        </>
       )}
     </Sheet>
   );
@@ -1076,11 +1257,13 @@ function RecurringSheet({ item, onClose, onSaved }: { item: RecurringExpense | n
 function ReceiveSheet({ appointment, onClose, onSaved }: { appointment: Appointment | null; onClose: () => void; onSaved: () => void }) {
   const toast = useToast();
   const [payment, setPayment] = useState<PaymentMethod | "fora">("pix");
+  const [detail, setDetail] = useState<PaymentDetail | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setPayment(appointment?.payment_method && appointment.payment_method !== "vale" ? appointment.payment_method : "pix");
+    setDetail(appointment?.payment_detail ?? null);
     setError(null);
   }, [appointment]);
 
@@ -1088,7 +1271,7 @@ function ReceiveSheet({ appointment, onClose, onSaved }: { appointment: Appointm
     if (!appointment) return;
     setSaving(true);
     try {
-      await run(supabase.from("appointments").update({ paid: true, payment_method: payment }).eq("id", appointment.id));
+      await run(supabase.from("appointments").update({ paid: true, payment_method: payment, payment_detail: payment === "fora" ? null : detail }).eq("id", appointment.id));
       toast(payment === "fora" ? "Quitado na agenda. Não entrou no Financeiro." : "Pagamento registrado.");
       onSaved();
       onClose();
@@ -1112,11 +1295,21 @@ function ReceiveSheet({ appointment, onClose, onSaved }: { appointment: Appointm
             {appointment.clients?.name} · {appointment.service_name} · {fmt(appointment.starts_at, "dd/MM")}
           </p>
           <Field label="Forma de pagamento">
-            <Select value={payment} onChange={(e) => setPayment(e.target.value as PaymentMethod | "fora")}>
-              {(Object.keys(PAYMENT_LABEL) as PaymentMethod[]).map((p) => <option key={p} value={p}>{PAYMENT_LABEL[p]}</option>)}
+            <Select
+              value={payment === "fora" || payment === "pacote" ? payment : kindOf(payment, detail)}
+              onChange={(e) => {
+                const v = e.target.value;
+                const next = v === "fora" || v === "pacote" ? { method: v as "fora" | "pacote", detail: null } : fromKind(v as PayKind);
+                setPayment(next.method);
+                setDetail(next.detail);
+              }}
+            >
+              {PAY_KINDS.map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}
+              {payment === "pacote" && <option value="pacote">{PAYMENT_LABEL.pacote}</option>}
               <option value="fora">{APPOINTMENT_PAYMENT_LABEL.fora}</option>
             </Select>
           </Field>
+          {payment !== "fora" && payment !== "pacote" && <PaymentDetails method={payment} detail={detail} onChange={setDetail} amount={amountDue(appointment)} />}
           {payment === "fora" && (
             <p className="text-sm text-muted-foreground" role="status">
               Sai do “Para fazer” e fica quitado só na agenda: não entra no Financeiro nem em Notas fiscais.

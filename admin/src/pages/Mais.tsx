@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BarChart3, ChevronRight, Copy, Droplets, LogOut, MessageCircle, Plus, UserRound, UsersRound } from "lucide-react";
+import { BarChart3, Calculator, ChevronRight, Copy, Droplets, LogOut, MessageCircle, Plus, UserRound, UsersRound } from "lucide-react";
 import { Link } from "wouter";
 import { GoalSheet } from "../components/GoalSheet";
 import { Sheet } from "../components/Sheet";
@@ -87,6 +87,18 @@ export default function Mais() {
   return (
     <>
       <PageHeader title="Mais" subtitle="Serviços, ajustes e conta" />
+
+      {/* No computador fica no menu lateral */}
+      <Link href="/calculadora" className="block md:hidden">
+        <Card className="flex items-center gap-3 px-4 py-3.5 transition-colors hover:bg-muted/50">
+          <Calculator className="h-5 w-5 text-primary" />
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-medium">Calculadora</span>
+            <span className="block text-xs text-muted-foreground">Quanto fica em cada forma de pagamento e parcela</span>
+          </span>
+          <ChevronRight className="h-4 w-4 text-muted-foreground/60" />
+        </Card>
+      </Link>
 
       <SectionTitle action={<Button size="sm" variant="secondary" onClick={() => setEditing("new")}><Plus className="h-4 w-4" /> Serviço</Button>}>
         Serviços

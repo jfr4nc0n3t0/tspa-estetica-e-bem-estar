@@ -3,6 +3,7 @@ import { addDays, addMinutes, parseISO } from "date-fns";
 import { Check, ChevronDown, Clock, Gift, MessageCircle, Package, Plus, Star, Trash2, X } from "lucide-react";
 import { ClientSearch } from "../components/ClientSearch";
 import { PrepaidList, type PrepaidRow } from "../components/PrepaidList";
+import { PaymentDetails } from "../components/PaymentDetails";
 import { Sheet } from "../components/Sheet";
 import { SlotSuggestions } from "../components/SlotSuggestions";
 import { Button, cx, Field, Input, Segmented, Select, Switch, Textarea } from "../components/ui";
@@ -10,6 +11,7 @@ import { useConfirm } from "../components/Confirm";
 import { useToast } from "../components/Toast";
 import { useAppData } from "../lib/appData";
 import { friendlyError } from "../lib/errors";
+import { PAY_KINDS, fromKind, kindOf, type PayKind, type PaymentDetail } from "../lib/fees";
 import { brl, cpfDigits, durationBetween, fmt, formatCpf, isValidCpf, nameKey, phoneKey, toDateInput } from "../lib/format";
 import { nowTs, OPEN_STATUSES } from "../lib/pending";
 import { buildRange, findConflict, slotTimes, type SlotSuggestion } from "../lib/slots";
@@ -35,7 +37,6 @@ import { creditPlan, formatServiceCounts, giftBelongsTo, giftRemainingIds, giftS
 import { afterVisitMessage, confirmationMessage, cpfRequestMessage, reviewMessage, waLink } from "../lib/whatsapp";
 
 type DepositMethod = AppointmentDeposit["payment_method"];
-const DEPOSIT_METHODS: DepositMethod[] = ["pix", "credito", "debito", "dinheiro"];
 
 const PREPAID_LOAD_ERROR = "Não consegui ver o que ela já pagou antes. Confira a internet, feche e abra de novo.";
 
@@ -80,6 +81,9 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
   const [price, setPrice] = useState("0");
   const [status, setStatus] = useState<Status>("agendado");
   const [payment, setPayment] = useState<PaymentMethod | "fora" | "">("");
+  /** Maquininha ou link, bandeira e parcelas (para descontar a taxa) */
+  const [payDetail, setPayDetail] = useState<PaymentDetail | null>(null);
+  const [depositDetail, setDepositDetail] = useState<PaymentDetail | null>(null);
   const [review, setReview] = useState<{ asked: string | null; done: string | null }>({ asked: null, done: null });
   const [paid, setPaid] = useState(false);
   const [paidAt, setPaidAt] = useState("");
@@ -148,6 +152,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
       // Todo pago no pacote ou no vale: se depois sobrar um resto, ele começa "a receber"
       const prepaid = appointment.payment_method === "vale" || (Boolean(appointment.package_id) && packageCovered(appointment) >= Number(appointment.price));
       setPayment(prepaid || appointment.payment_method === "vale" ? "" : appointment.payment_method ?? "");
+      setPayDetail(prepaid ? null : appointment.payment_detail ?? null);
       setPaid(appointment.paid && !prepaid && appointment.payment_method !== "fora");
       setPaidAt(prepaid ? "" : appointment.paid_at ?? "");
       setPackageId(appointment.package_id ?? null);
@@ -168,6 +173,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
       setRoom(defaults?.room ?? 1);
       setStatus("agendado");
       setPayment("");
+      setPayDetail(null);
       setPaid(false);
       setPaidAt("");
       setPackageId(null);
@@ -180,6 +186,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
     setDepositOn(false);
     setDepositAmount("");
     setDepositMethod("pix");
+    setDepositDetail(null);
     setDepositPaidAt(toDateInput(new Date()));
     if (appointment) {
       run(supabase.from("appointment_deposits").select("*").eq("appointment_id", appointment.id).maybeSingle())
@@ -190,6 +197,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
           setDepositOn(true);
           setDepositAmount(String(d.amount));
           setDepositMethod(d.payment_method);
+          setDepositDetail(d.payment_detail ?? null);
           setDepositPaidAt(d.paid_at);
         })
         .catch(() => undefined);
@@ -418,6 +426,8 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
   const restDue = Math.max(0, dueNow - depositNum);
   /** Recebido fora do spa (conta pessoal): quitado só na agenda */
   const outside = payment === "fora" && !packageCoversAll && !giftCoversAll;
+  /** Forma que passa pelo caixa do spa (null: a definir, conta pessoal ou pacote antigo) */
+  const cashPayment = payment === "" || payment === "fora" || payment === "pacote" ? null : payment;
 
   /** O que mostrar no rodapé e na linha "Pagamento" */
   const total = packageCoversAll
@@ -716,6 +726,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
         gift_card_id: usingGift ? usingGift.id : null,
         gift_amount: usingGift ? giftNum : 0,
         payment_method: packageCoversAll ? "pacote" : giftCoversAll ? "vale" : payment || null,
+        payment_detail: packageCoversAll || giftCoversAll || !cashPayment ? null : payDetail,
         paid: packageCoversAll || giftCoversAll || outside ? true : paid,
         paid_at: packageCoversAll || giftCoversAll ? null : paid ? paidAt || null : null,
         notes: notes.trim() || null,
@@ -730,7 +741,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
         await run(
           supabase
             .from("appointment_deposits")
-            .upsert({ appointment_id: savedId, amount: depositNum, payment_method: depositMethod, paid_at: depositPaidAt }, { onConflict: "appointment_id" }),
+            .upsert({ appointment_id: savedId, amount: depositNum, payment_method: depositMethod, payment_detail: depositDetail, paid_at: depositPaidAt }, { onConflict: "appointment_id" }),
         );
       } else if (deposit && !hasDeposit) {
         await run(supabase.from("appointment_deposits").delete().eq("id", deposit.id));
@@ -1149,10 +1160,13 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
                 {!packageCoversAll && !giftCoversAll && (
                   <Field label={usingPackage || usingGift || hasDeposit ? "Forma do restante" : "Forma"} hint={usingPackage || usingGift || hasDeposit ? `Restante: ${brl(restDue)}` : undefined}>
                     <Select
-                      value={payment}
+                      value={cashPayment ? kindOf(cashPayment, payDetail) : payment}
                       onChange={(e) => {
-                        setPayment(e.target.value as PaymentMethod | "fora" | "");
-                        if (e.target.value === "fora") {
+                        const v = e.target.value;
+                        const next = v === "" || v === "fora" || v === "pacote" ? { method: v as "" | "fora" | "pacote", detail: null } : fromKind(v as PayKind);
+                        setPayment(next.method);
+                        setPayDetail(next.detail);
+                        if (v === "fora") {
                           setPaid(false);
                           setPaidAt("");
                         }
@@ -1160,16 +1174,18 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
                     >
                       <option value="">A definir</option>
                       {/* "Pacote" só aparece em atendimentos antigos que já usavam; os novos usam o controle de pacotes */}
-                      {(Object.keys(PAYMENT_LABEL) as PaymentMethod[])
-                        .filter((p) => p !== "pacote" || payment === "pacote")
-                        .map((p) => (
-                          <option key={p} value={p}>
-                            {PAYMENT_LABEL[p]}
-                          </option>
-                        ))}
+                      {PAY_KINDS.map((k) => (
+                        <option key={k.value} value={k.value}>
+                          {k.label}
+                        </option>
+                      ))}
+                      {payment === "pacote" && <option value="pacote">{PAYMENT_LABEL.pacote}</option>}
                       <option value="fora">{APPOINTMENT_PAYMENT_LABEL.fora}</option>
                     </Select>
                   </Field>
+                )}
+                {!packageCoversAll && !giftCoversAll && cashPayment && (
+                  <PaymentDetails className="col-span-2" method={cashPayment} detail={payDetail} onChange={setPayDetail} amount={restDue} />
                 )}
               </div>
               {!usingPackage && (usingGift || giftOptions.length > 0) && (
@@ -1213,10 +1229,18 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
                         <Input inputMode="decimal" value={depositAmount} onChange={(e) => setDepositAmount(e.target.value)} placeholder="0,00" className="h-10" />
                       </Field>
                       <Field label="Forma">
-                        <Select value={depositMethod} onChange={(e) => setDepositMethod(e.target.value as DepositMethod)} className="h-10">
-                          {DEPOSIT_METHODS.map((m) => (
-                            <option key={m} value={m}>
-                              {PAYMENT_LABEL[m]}
+                        <Select
+                          value={kindOf(depositMethod, depositDetail)}
+                          onChange={(e) => {
+                            const next = fromKind(e.target.value as PayKind);
+                            setDepositMethod(next.method);
+                            setDepositDetail(next.detail);
+                          }}
+                          className="h-10"
+                        >
+                          {PAY_KINDS.map((k) => (
+                            <option key={k.value} value={k.value}>
+                              {k.label}
                             </option>
                           ))}
                         </Select>
@@ -1224,6 +1248,7 @@ export function AppointmentSheet({ open, onClose, onSaved, appointment, defaults
                       <Field label="Pago em" className="col-span-2 sm:col-span-1">
                         <Input type="date" value={depositPaidAt} max={today} onChange={(e) => setDepositPaidAt(e.target.value)} className="h-10" />
                       </Field>
+                      <PaymentDetails className="col-span-2 sm:col-span-3" method={depositMethod} detail={depositDetail} onChange={setDepositDetail} amount={depositNum} />
                       {depositNum > 0 && (
                         <p className="col-span-2 flex justify-between text-sm sm:col-span-3">
                           <span className="text-muted-foreground">Restante a receber</span>

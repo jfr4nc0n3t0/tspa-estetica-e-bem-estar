@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Link, useLocation } from "wouter";
-import { CalendarDays, Ellipsis, Sprout, Users, Wallet } from "lucide-react";
+import { Calculator, CalendarDays, Ellipsis, Sprout, Users, Wallet } from "lucide-react";
 import { useAppData } from "../lib/appData";
 import { PullToRefresh } from "./PullToRefresh";
 import { cx } from "./ui";
@@ -10,6 +10,8 @@ const NAV = [
   { href: "/financeiro", label: "Financeiro", icon: Wallet },
   { href: "/clientes", label: "Clientes", icon: Users },
   { href: "/leads", label: "Leads", icon: Sprout },
+  // No celular a barra não comporta mais um: fica no topo de "Mais"
+  { href: "/calculadora", label: "Calculadora", icon: Calculator, desktopOnly: true },
   { href: "/mais", label: "Mais", icon: Ellipsis },
 ];
 
@@ -65,8 +67,8 @@ export function Layout({ children }: { children: ReactNode }) {
         aria-label="Principal"
       >
         <div className="mx-auto flex max-w-lg">
-          {NAV.map(({ href, label, icon: Icon }) => {
-            const active = isActive(href);
+          {NAV.filter((item) => !item.desktopOnly).map(({ href, label, icon: Icon }) => {
+            const active = isActive(href) || (href === "/mais" && isActive("/calculadora"));
             return (
               <Link
                 key={href}

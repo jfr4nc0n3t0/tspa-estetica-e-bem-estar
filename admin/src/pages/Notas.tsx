@@ -1346,6 +1346,7 @@ function CancelledInvoices({
           amount: item.amount,
           paid_at: row.paid_at ?? today,
           payment_method: method,
+          payment_detail: method === row.payment_method ? row.payment_detail ?? null : null,
           gift_date: today,
           expires_at: toDateInput(addMonths(new Date(), 12)),
           notes: `Atendimento cancelado: ${row.service_name} de ${fmt(row.starts_at, "dd/MM/yyyy")}`,

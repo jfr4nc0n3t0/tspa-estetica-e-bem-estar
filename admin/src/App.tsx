@@ -17,6 +17,7 @@ import Leads from "./pages/Leads";
 import Mais from "./pages/Mais";
 import Mensagens from "./pages/Mensagens";
 import Analises from "./pages/Analises";
+import Calculadora from "./pages/Calculadora";
 
 export default function App() {
   if (configError) return <SetupNeeded reason={configError} />;
@@ -71,6 +72,7 @@ function AuthGate() {
             </Route>
             <Route path="/clientes/:id?" component={Clientes} />
             <Route path="/leads" component={Leads} />
+            <Route path="/calculadora" component={Calculadora} />
             <Route path="/mais" component={Mais} />
             <Route path="/mais/mensagens" component={Mensagens} />
             <Route path="/mais/analises" component={Analises} />

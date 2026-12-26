@@ -1,3 +1,5 @@
+import type { CardFees, PaymentDetail } from "./fees";
+
 export type Status = "agendado" | "confirmado" | "concluido" | "faltou" | "cancelado";
 export type PaymentMethod = "pix" | "credito" | "debito" | "dinheiro" | "pacote";
 /**
@@ -26,6 +28,8 @@ export type Settings = {
   invoices_since: string | null; // "2026-12-07"
   /** Em nome de quem sai a nota do mês */
   month_invoice_name: string;
+  /** Taxas da maquininha e do link, em % */
+  card_fees: CardFees;
 };
 
 export type Service = {
@@ -130,6 +134,7 @@ export type Appointment = {
   price: number;
   status: Status;
   payment_method: AppointmentPayment | null;
+  payment_detail?: PaymentDetail | null;
   paid: boolean;
   paid_at: string | null; // "2026-11-27": dia em que o pagamento foi feito
   package_id: string | null; // sessão de um pacote (já pago na venda)
@@ -160,7 +165,13 @@ export type Transaction = {
   amount: number;
   date: string;
   payment_method: PaymentMethod | null;
+  payment_detail?: PaymentDetail | null;
+  /** Taxa da maquininha ou do link, em reais. null: cartão sem os dados para calcular */
+  fee?: number | null;
   appointment_id: string | null;
+  deposit_id?: string | null;
+  package_id?: string | null;
+  gift_card_id?: string | null;
   recurring_id: string | null;
   /** Despesa já paga (entradas são sempre true). As fixas entram todo mês como a pagar. */
   paid: boolean;
@@ -181,6 +192,7 @@ export type ClientPackage = {
   price: number;
   paid_at: string;
   payment_method: Exclude<PaymentMethod, "pacote">;
+  payment_detail?: PaymentDetail | null;
   expires_at: string | null;
   notes: string | null;
   is_sample: boolean;
@@ -201,6 +213,7 @@ export type AppointmentDeposit = {
   appointment_id: string;
   amount: number;
   payment_method: Exclude<PaymentMethod, "pacote">;
+  payment_detail?: PaymentDetail | null;
   paid_at: string;
   invoice_status: InvoiceStatus | null;
   invoice_requested_at: string | null;
@@ -247,6 +260,7 @@ export type GiftCard = {
   amount: number;
   paid_at: string;
   payment_method: Exclude<PaymentMethod, "pacote">;
+  payment_detail?: PaymentDetail | null;
   gift_date: string;
   expires_at: string;
   notes: string | null;

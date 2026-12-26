@@ -1,14 +1,17 @@
 import { useState } from "react";
 import { differenceInCalendarDays, parseISO } from "date-fns";
 import { CheckCheck, PartyPopper, UserX, X } from "lucide-react";
+import { PaymentDetails } from "../components/PaymentDetails";
+import type { SalePayment } from "../components/SaleForm";
 import { Sheet } from "../components/Sheet";
 import { useToast } from "../components/Toast";
 import { Button, cx } from "../components/ui";
 import { useAppData } from "../lib/appData";
 import { friendlyError } from "../lib/errors";
+import { PAY_KINDS, fromKind, kindOf, type PaymentDetail } from "../lib/fees";
 import { brl, fmt } from "../lib/format";
 import { run, supabase } from "../lib/supabase";
-import { PAYMENT_LABEL, amountDue, type Appointment, type AppointmentPayment, type PaymentMethod, type Status } from "../lib/types";
+import { amountDue, type Appointment, type AppointmentPayment, type Status } from "../lib/types";
 
 /** "Hoje, 10:00" · "Ontem, 16:30" · "Seg, 24/11 às 09:00" */
 function whenLabel(startsAt: string) {
@@ -18,9 +21,6 @@ function whenLabel(startsAt: string) {
   if (days === 1) return `Ontem, ${time}`;
   return `${fmt(startsAt, "EEE, dd/MM")} às ${time}`;
 }
-
-// "Pacote" fica de fora: sessões de pacote já chegam pagas (controle em Clientes → Pacotes)
-const PAYMENTS = (Object.keys(PAYMENT_LABEL) as PaymentMethod[]).filter((p) => p !== "pacote");
 
 /**
  * Atendimentos que já passaram do horário e continuam como agendado/confirmado.
@@ -37,14 +37,17 @@ export function PendingSheet({ open, onClose, onChanged, onOpenAppointment }: {
   const toast = useToast();
   const [payingId, setPayingId] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
+  /** Cartão ou link: falta a bandeira e as parcelas antes de concluir */
+  const [card, setCard] = useState<SalePayment | null>(null);
 
-  async function resolve(a: Appointment, status: Status, payment?: AppointmentPayment | null) {
+  async function resolve(a: Appointment, status: Status, payment?: AppointmentPayment | null, detail: PaymentDetail | null = null) {
     setSavingId(a.id);
     try {
       const patch: Partial<Appointment> = { status };
       if (status === "concluido" && payment !== undefined) {
         patch.paid = payment !== null;
         patch.payment_method = payment;
+        patch.payment_detail = detail;
       }
       await run(supabase.from("appointments").update(patch).eq("id", a.id));
       const first = a.clients?.name?.split(" ")[0] ?? "Cliente";
@@ -62,6 +65,7 @@ export function PendingSheet({ open, onClose, onChanged, onOpenAppointment }: {
             : `${first}: cancelado.`,
       );
       setPayingId(null);
+      setCard(null);
       await refreshPending();
       onChanged();
     } catch (err) {
@@ -109,7 +113,11 @@ export function PendingSheet({ open, onClose, onChanged, onOpenAppointment }: {
                   <div className="mt-2.5 flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={() => (a.paid ? resolve(a, "concluido") : setPayingId(paying ? null : a.id))}
+                      onClick={() => {
+                        if (a.paid) return resolve(a, "concluido");
+                        setCard(null);
+                        setPayingId(paying ? null : a.id);
+                      }}
                       aria-expanded={a.paid ? undefined : paying}
                       className={cx(
                         "inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-sm font-medium transition-colors",
@@ -138,16 +146,22 @@ export function PendingSheet({ open, onClose, onChanged, onOpenAppointment }: {
                     <div className="mt-2.5 rounded-2xl bg-muted/70 p-3">
                       <p className="mb-2 text-xs font-medium text-muted-foreground">Concluído · como foi pago?</p>
                       <div className="flex flex-wrap gap-1.5">
-                        {PAYMENTS.map((p) => (
-                          <button
-                            key={p}
-                            type="button"
-                            onClick={() => resolve(a, "concluido", p)}
-                            className="h-8 rounded-full border border-input bg-card px-3 text-sm font-medium hover:border-primary hover:text-primary"
-                          >
-                            {PAYMENT_LABEL[p]}
-                          </button>
-                        ))}
+                        {PAY_KINDS.map((k) => {
+                          const next = fromKind(k.value);
+                          const asks = next.method === "credito" || next.method === "debito";
+                          const on = asks && card !== null && kindOf(card.method, card.detail) === k.value;
+                          return (
+                            <button
+                              key={k.value}
+                              type="button"
+                              aria-pressed={asks ? on : undefined}
+                              onClick={() => (asks ? setCard(on ? null : next) : resolve(a, "concluido", next.method, next.detail))}
+                              className={cx("h-8 rounded-full border bg-card px-3 text-sm font-medium hover:border-primary hover:text-primary", on ? "border-primary text-primary" : "border-input")}
+                            >
+                              {k.label}
+                            </button>
+                          );
+                        })}
                         <button
                           type="button"
                           onClick={() => resolve(a, "concluido", "fora")}
@@ -164,6 +178,12 @@ export function PendingSheet({ open, onClose, onChanged, onOpenAppointment }: {
                           Ainda não pagou
                         </button>
                       </div>
+                      {card && (
+                        <div className="mt-3 space-y-3 border-t border-border/70 pt-3">
+                          <PaymentDetails method={card.method} detail={card.detail} onChange={(detail) => setCard({ ...card, detail })} amount={amountDue(a)} />
+                          <Button size="sm" onClick={() => resolve(a, "concluido", card.method, card.detail)}>Concluir e marcar como pago</Button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </li>

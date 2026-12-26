@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { DEFAULT_FEES } from "./fees";
 import { loadGoals, type MonthlyGoal } from "./goals";
 import { setMessageOverrides } from "./messages";
 import { nowTs, OPEN_STATUSES } from "./pending";
@@ -27,7 +28,7 @@ type AppData = {
 
 const AppDataContext = createContext<AppData | null>(null);
 
-const DEFAULT_SETTINGS: Settings = { open_time: "08:00:00", close_time: "20:00:00", room2_enabled: false, notify_daily_time: "07:30:00", notify_before_min: 30, monthly_goal: 45, accountant_whatsapp: null, accountant_pick_chat: false, deposit_invoice: "separada", invoices_since: null, month_invoice_name: "Thauany (TSpa)" };
+const DEFAULT_SETTINGS: Settings = { open_time: "08:00:00", close_time: "20:00:00", room2_enabled: false, notify_daily_time: "07:30:00", notify_before_min: 30, monthly_goal: 45, accountant_whatsapp: null, accountant_pick_chat: false, deposit_invoice: "separada", invoices_since: null, month_invoice_name: "Thauany (TSpa)", card_fees: DEFAULT_FEES };
 
 export function AppDataProvider({ email, children }: { email: string; children: ReactNode }) {
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
@@ -39,7 +40,7 @@ export function AppDataProvider({ email, children }: { email: string; children: 
   const refreshSettings = useCallback(async () => {
     // "*" + padrão: se o banco ainda não tiver alguma coluna nova, o painel continua funcionando
     const row = await run(supabase.from("settings").select("*").eq("id", 1).maybeSingle());
-    if (row) setSettings({ ...DEFAULT_SETTINGS, ...(row as Partial<Settings>) });
+    if (row) setSettings({ ...DEFAULT_SETTINGS, ...(row as Partial<Settings>), card_fees: { ...DEFAULT_FEES, ...(row as Partial<Settings>).card_fees } });
   }, []);
 
   const refreshGoals = useCallback(async () => setGoals(await loadGoals()), []);

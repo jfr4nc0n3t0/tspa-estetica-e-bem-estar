@@ -141,7 +141,7 @@ function Results({ period, goal, analytics: a, previous, money }: Loaded & { per
   return (
     <>
       {period.kind === "mes" && <Goal period={period} counts={a} goal={goal} />}
-      {money && <Expenses period={period} income={a.revenue} money={money} />}
+      {money && <Expenses period={period} income={a.revenue - a.fees} fees={a.fees} money={money} />}
       {period.kind === "mes" && <SectionTitle>Números do mês</SectionTitle>}
 
       <div className={cx("grid grid-cols-2 gap-2.5 md:grid-cols-4", period.kind !== "mes" && "mt-5")}>
@@ -367,7 +367,7 @@ function Goal({ period, counts: c, goal }: { period: Period; counts: Kpis; goal:
 }
 
 /** O dinheiro que entrou no mês já cobre as despesas dele? (mesma conta do Resultado no Financeiro) */
-function Expenses({ period, income, money: m }: { period: Period; income: number; money: MonthMoney }) {
+function Expenses({ period, income, fees, money: m }: { period: Period; income: number; fees: number; money: MonthMoney }) {
   const [how, setHow] = useState(false);
   const over = period.end <= new Date();
   const month = fmt(period.start, "MMMM");
@@ -388,7 +388,7 @@ function Expenses({ period, income, money: m }: { period: Period; income: number
       {title}
       <Card className="p-4">
         <p className="font-serif text-4xl leading-none">{brlRound(income)}</p>
-        <p className="mt-1.5 text-sm text-muted-foreground">{over ? "entrou" : "já entrou"}, de {brlRound(m.expenses)} em despesas</p>
+        <p className="mt-1.5 text-sm text-muted-foreground">{over ? "entrou" : "já entrou"}, de {brlRound(m.expenses)} em despesas{fees > 0 && `. Já sem ${brlRound(fees)} de taxas do cartão`}</p>
         <div className="mt-4 h-2.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
           <div className={cx("h-full rounded-full", covered ? "bg-primary" : "bg-ochre")} style={{ width: `${Math.min(100, (income / m.expenses) * 100)}%` }} />
         </div>
