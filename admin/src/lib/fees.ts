@@ -16,6 +16,9 @@ export type PaymentDetail = {
   installments?: number;
   /** Parcelado: quem paga o acréscimo */
   interest?: "spa" | "cliente";
+  /** Quanto caiu no banco (extrato). Vale no lugar da conta, só enquanto o pagamento for de `received_of` */
+  received?: number;
+  received_of?: number;
 };
 
 /** Taxas em %. "_mes": acréscimo do parcelado, ao mês */
@@ -106,7 +109,18 @@ export function feePercent(method: PaymentMethod | null, detail: PaymentDetail |
   return base;
 }
 
+const cents = (value: number) => Math.round(value * 100);
+
+/** Valor que caiu no banco, se foi digitado para este valor de pagamento */
+export function bankAmount(amount: number, detail: PaymentDetail | null | undefined): number | null {
+  const { received, received_of } = detail ?? {};
+  if (received == null || received_of == null || cents(received_of) !== cents(amount)) return null;
+  return received > 0 && cents(received) <= cents(amount) ? received : null;
+}
+
 export function feeOf(amount: number, method: PaymentMethod | null, detail: PaymentDetail | null | undefined, fees: CardFees): number | null {
+  const received = method === "pix" || method === "debito" || method === "credito" ? bankAmount(amount, detail) : null;
+  if (received !== null) return (cents(amount) - cents(received)) / 100;
   const percent = feePercent(method, detail, fees);
   return percent === null ? null : Math.round(amount * percent + 1e-7) / 100;
 }
@@ -155,9 +169,10 @@ export async function saveFees(fees: CardFees, recalculateFrom: string | null) {
 
 /** "Taxa de R$ 61,08 (15,27%). Você recebe R$ 338,92." */
 export function feeSummary(amount: number, method: PaymentMethod, detail: PaymentDetail | null, fees: CardFees): string | null {
-  const percent = feePercent(method, detail, fees);
   const fee = feeOf(amount, method, detail, fees);
+  const fromBank = bankAmount(amount, detail) !== null && fee !== null;
+  const percent = fromBank ? (fee / amount) * 100 : feePercent(method, detail, fees);
   if (percent === null || fee === null || percent === 0) return null;
   const text = percent.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  return amount > 0 ? `Taxa de ${brl(fee)} (${text}%). Você recebe ${brl(amount - fee)}.` : `Taxa de ${text}%.`;
+  return amount > 0 ? `Taxa de ${brl(fee)} (${text}%). ${fromBank ? "Recebido" : "Você recebe"} ${brl(amount - fee)}.` : `Taxa de ${text}%.`;
 }

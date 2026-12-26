@@ -42,7 +42,13 @@ declare
   v_interest text := p_detail ->> 'interest';
   v_base numeric;
   v_month numeric := 0;
+  v_received numeric := (p_detail ->> 'received')::numeric;
 begin
+  -- Valor que caiu no banco, digitado para este mesmo valor de pagamento: vale no lugar da conta
+  if p_method in ('pix', 'debito', 'credito') and v_received > 0 and v_received <= p_amount
+     and (p_detail ->> 'received_of')::numeric = p_amount then
+    return round(p_amount - v_received, 2);
+  end if;
   if p_method = 'pix' then
     v_base := case when v_via = 'maquininha' then (p_rates ->> 'pix_maquininha')::numeric else 0 end;
   elsif p_method = 'debito' then

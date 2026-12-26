@@ -138,6 +138,8 @@ Depois de mudar: **Deployments** → **Retry deployment**.
   quem paga o acréscimo do parcelado. O Financeiro e o relatório em PDF mostram o valor já sem ela; a nota fiscal
   continua pelo valor cheio. As taxas ficam em **Financeiro → Taxas do cartão**, e mudar só vale para os próximos
   pagamentos (dá para refazer os já lançados). A conta está em `src/lib/fees.ts` e em `payment_fee`, no `schema.sql`.
+- **Valor que caiu no banco:** ao tocar num pagamento no Financeiro, dá para digitar o valor do extrato. Preenchido,
+  ele vale no lugar da taxa calculada (`supabase/valor-recebido.sql`).
 - **Calculadora:** simula o que a cliente paga em cada forma e parcela e o que o TSpa recebe. Não salva nada.
 - Essas regras valem no painel **e** no banco de dados, então nada passa por engano.
 

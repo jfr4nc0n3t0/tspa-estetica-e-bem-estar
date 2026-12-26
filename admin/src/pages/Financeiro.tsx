@@ -5,6 +5,7 @@ import { ArrowDownLeft, ArrowUpRight, ChevronLeft, ChevronRight, CreditCard, Fil
 import { FeesSheet } from "../components/FeesSheet";
 import { PaymentDetails } from "../components/PaymentDetails";
 import { Popover } from "../components/Popover";
+import { toNumber } from "../components/SaleForm";
 import { GiftCardSheet } from "./GiftCardSheet";
 import { GiftCardsSheet, loadGiftSummary } from "./GiftCardsSheet";
 import { Sheet } from "../components/Sheet";
@@ -12,7 +13,7 @@ import { useConfirm } from "../components/Confirm";
 import { useToast } from "../components/Toast";
 import { Badge, Button, Card, Empty, ErrorBox, Field, Input, PageHeader, SectionTitle, Segmented, Select, Spinner, Switch, cx } from "../components/ui";
 import { friendlyError } from "../lib/errors";
-import { PAY_KINDS, feeAmount, fromKind, kindOf, missingFee, netAmount, paymentLabel, type PayKind, type PaymentDetail } from "../lib/fees";
+import { PAY_KINDS, bankAmount, feeAmount, fromKind, kindOf, missingFee, netAmount, paymentLabel, type PayKind, type PaymentDetail } from "../lib/fees";
 import { brl, cap, fmt, toDateInput } from "../lib/format";
 import { useAppData } from "../lib/appData";
 import { useLoad } from "../lib/hooks";
@@ -816,6 +817,8 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
   const [payment, setPayment] = useState<PaymentMethod | "">("");
   /** Entrada: maquininha ou link, bandeira e parcelas (para descontar a taxa) */
   const [detail, setDetail] = useState<PaymentDetail | null>(null);
+  /** Entrada: quanto caiu no banco, se quiser informar (vale no lugar da taxa calculada) */
+  const [received, setReceived] = useState("");
   const [repeat, setRepeat] = useState(false);
   const [paid, setPaid] = useState(true);
   /** Dia do pagamento; vazio = a data (ou hoje, se ela ainda não chegou) */
@@ -837,6 +840,8 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
     setDescription(transaction?.description ?? "");
     setPayment(transaction?.payment_method ?? "");
     setDetail(transaction?.payment_detail ?? null);
+    const inBank = transaction ? bankAmount(Number(transaction.amount), transaction.payment_detail) : null;
+    setReceived(inBank === null ? "" : inBank.toFixed(2).replace(".", ","));
     setRepeat(!transaction && defaultRecurring);
     // Avulsa nova já entra paga; a fixa entra a pagar (como as dos próximos meses)
     setPaid(transaction ? transaction.paid : !defaultRecurring);
@@ -846,10 +851,19 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
 
   const categories: readonly string[] = kind === "despesa" ? EXPENSE_CATEGORIES : INCOME_CATEGORIES;
 
+  const entryAmount = fromAgenda ? Number(transaction?.amount ?? 0) : toNumber(amount);
+  const fullDetail = withBankAmount(payment, detail, received, entryAmount);
+  /** Mensagem quando o valor que caiu no banco não faz sentido para este pagamento */
+  const receivedError =
+    kind === "entrada" && hasFee(payment, detail) && received.trim() && bankAmount(entryAmount, fullDetail) === null
+      ? `O valor que caiu no banco precisa ser maior que zero e no máximo ${brl(Number.isNaN(entryAmount) ? 0 : entryAmount)}.`
+      : null;
+
   function changeKind(next: Transaction["kind"]) {
     setKind(next);
     setCategory(next === "despesa" ? EXPENSE_CATEGORIES[0] : INCOME_CATEGORIES[0]);
     setDetail(null);
+    setReceived("");
   }
 
   /** De onde veio a entrada (atendimento, sinal, pacote ou vale): a forma de pagamento também muda lá, senão voltaria na próxima edição */
@@ -864,10 +878,11 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
           : transaction.gift_card_id
             ? { table: "gift_cards", id: transaction.gift_card_id }
             : null;
-    if (source && payment) await run(supabase.from(source.table).update({ payment_method: payment, payment_detail: detail }).eq("id", source.id));
+    if (source && payment) await run(supabase.from(source.table).update({ payment_method: payment, payment_detail: fullDetail }).eq("id", source.id));
   }
 
   async function savePayment() {
+    if (receivedError) return setError(receivedError);
     setSaving(true);
     setError(null);
     try {
@@ -883,8 +898,9 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
   }
 
   async function save() {
-    const value = Number(amount.replace(",", "."));
+    const value = toNumber(amount);
     if (!value || value <= 0) return setError("Digite um valor maior que zero.");
+    if (receivedError) return setError(receivedError);
     setSaving(true);
     setError(null);
     const isPaid = kind === "entrada" || paid;
@@ -897,7 +913,7 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
       payment_method: payment || null,
       paid: isPaid,
       paid_at: kind === "despesa" && isPaid ? paidAt || defaultPaidAt : null,
-      ...(kind === "entrada" ? { payment_detail: detail } : {}),
+      ...(kind === "entrada" ? { payment_detail: fullDetail } : {}),
     };
     let createdRecurring: string | null = null;
     try {
@@ -983,7 +999,7 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
             {brl(transaction?.amount)} · {transaction && fmt(transaction.date, "dd/MM/yyyy")}
             {transaction && feeAmount(transaction) > 0 && ` · ${brl(netAmount(transaction))} depois da taxa`}
           </p>
-          <IncomePayment payment={payment} detail={detail} amount={Number(transaction?.amount ?? 0)} onChange={(m, d) => { setPayment(m); setDetail(d); }} />
+          <IncomePayment payment={payment} detail={fullDetail} amount={entryAmount} received={received} onReceived={(text) => { setReceived(text); setError(null); }} onChange={(m, d) => { setPayment(m); setDetail(d); }} />
           <p className="rounded-xl bg-muted px-3.5 py-3">
             Esta entrada foi criada pelo agendamento marcado como pago. Para mudar o valor ou removê-la, edite o agendamento na Agenda.
           </p>
@@ -1009,7 +1025,7 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
             <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder={kind === "despesa" ? "Ex.: óleos essenciais" : "Ex.: venda de vale-presente"} />
           </Field>
           {kind === "entrada" ? (
-            <IncomePayment payment={payment} detail={detail} amount={Number(amount.replace(",", "."))} onChange={(m, d) => { setPayment(m); setDetail(d); }} optional />
+            <IncomePayment payment={payment} detail={fullDetail} amount={entryAmount} received={received} onReceived={(text) => { setReceived(text); setError(null); }} onChange={(m, d) => { setPayment(m); setDetail(d); }} optional />
           ) : (
             <Field label="Forma de pagamento">
               <Select value={payment} onChange={(e) => setPayment(e.target.value as PaymentMethod | "")}>
@@ -1063,11 +1079,24 @@ function TransactionSheet({ transaction, open, defaultDate, defaultRecurring = f
   );
 }
 
+/** Junta ao detalhe o valor que caiu no banco (vazio: tira o que havia) */
+function withBankAmount(payment: PaymentMethod | "", detail: PaymentDetail | null, text: string, amount: number): PaymentDetail | null {
+  const rest = detail && { ...detail };
+  delete rest?.received;
+  delete rest?.received_of;
+  return hasFee(payment, detail) && text.trim() ? { via: "maquininha", ...rest, received: toNumber(text), received_of: amount } : rest;
+}
+
+/** Cartão, link e Pix da maquininha */
+const hasFee = (payment: PaymentMethod | "", detail: PaymentDetail | null) => payment === "credito" || payment === "debito" || (payment === "pix" && detail?.via === "maquininha");
+
 /** Forma de pagamento de uma entrada, com o que falta para descontar a taxa */
-function IncomePayment({ payment, detail, amount, onChange, optional }: {
+function IncomePayment({ payment, detail, amount, received, onReceived, onChange, optional }: {
   payment: PaymentMethod | "";
   detail: PaymentDetail | null;
   amount: number;
+  received: string;
+  onReceived: (text: string) => void;
   onChange: (method: PaymentMethod | "", detail: PaymentDetail | null) => void;
   optional?: boolean;
 }) {
@@ -1090,6 +1119,11 @@ function IncomePayment({ payment, detail, amount, onChange, optional }: {
         </Select>
       </Field>
       {cash && <PaymentDetails method={cash} detail={detail} onChange={(d) => onChange(cash, d)} amount={amount} />}
+      {hasFee(payment, detail) && (
+        <Field label="Valor que caiu no banco (R$)" hint="Opcional. Se preencher, vale no lugar da taxa calculada.">
+          <Input inputMode="decimal" value={received} onChange={(e) => onReceived(e.target.value)} placeholder="Como está no extrato" className="tabular-nums" />
+        </Field>
+      )}
     </div>
   );
 }
